@@ -30,7 +30,11 @@ Security notes:
 - Prefer R2 for durable records; KV is acceptable for simple testing.
 - Browser-originated posts (any request carrying an `Origin` header) are refused unless that origin is listed in `ALLOWED_ORIGINS`. The Mac app sends no `Origin`.
 - Keep payloads small. The Worker rejects bodies over 1 MB.
+- A submission whose stored record (the sanitized, pretty-printed JSON) is larger than 768 KiB is refused with 413 and nothing is written. The largest report the app can build measures about 710 KB, so normal reports are not affected. The ceiling is `MAX_STORED_RECORD_BYTES` in `worker.js`.
 - Rate limiting allows 20 feedback or learning submissions per client per hour. Client addresses are salted and hashed before rate-limit counters are stored in KV.
+- All clients together are limited to 60 accepted (stored) submissions per hour. The count is kept by the same `FEEDBACK_RATE_LIMITER` Durable Object class under the fixed name `global`. Only submissions that are about to be stored count; invalid, oversized and refused-origin requests do not. Once the cap is reached every client gets 429 with `Retry-After` until the hour ends, so a few abusive addresses can use up the hour for everyone. The cap is the one-line constant `GLOBAL_RATE_LIMIT_MAX_POSTS` in `worker.js`.
+- Count maps in a scan (extension, category, mode, channel and similar counts) keep at most 64 entries each. Larger maps are cut to the 64 largest counts instead of being refused.
+- Stored records have no expiry. Retention is a separate owner decision.
 - Set a `RATE_LIMIT_SALT` secret (`wrangler secret put RATE_LIMIT_SALT`) so stored rate-limit fingerprints cannot be reversed by brute-forcing the address space. Without a secret of at least 32 characters the Worker refuses submissions (it fails closed; there is no unsalted fallback). Rate limits apply per IPv4 address and per IPv6 /64.
 - Treat stored submissions as private user data and avoid public buckets.
 - Do not put Cloudflare credentials or bucket names in the Mac app.
