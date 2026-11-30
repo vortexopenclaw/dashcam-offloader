@@ -200,14 +200,21 @@ test("camera structure and per-file protection survive the final storage sanitiz
 });
 
 test("submission uses a real namespace ID, stores structure and enforces the rate limit", async () => {
-  let counter;
-  const storage = {get: async () => counter, put: async (_key, value) => { counter = value; }};
-  const limiter = new FeedbackRateLimiter({storage:{transaction: async callback => callback(storage)}});
+  // One limiter and one counter per object name, as in the runtime (was: one shared by every name).
+  const limiters = new Map();
+  const limiterFor = name => {
+    if (!limiters.has(name)) {
+      let counter;
+      const storage = {get: async () => counter, put: async (_key, value) => { counter = value; }};
+      limiters.set(name, new FeedbackRateLimiter({storage:{transaction: async callback => callback(storage)}}));
+    }
+    return limiters.get(name);
+  };
   const ids = new Set();
   const records = [];
   const env = {RATE_LIMIT_SALT:"synthetic-verifier-salt-not-a-secret".repeat(2),
     FEEDBACK_RATE_LIMITER:{idFromName(name) { const id = {name}; ids.add(id); return id; },
-      get(id) { assert.ok(ids.has(id), "namespace.get requires an ID from idFromName"); return limiter; }},
+      get(id) { assert.ok(ids.has(id), "namespace.get requires an ID from idFromName"); return limiterFor(id.name); }},
     FEEDBACK_KV:{put: async (_key, record) => records.push(JSON.parse(record))}};
   const request = () => new Request("https://example.com/feedback", {method:"POST",
     headers:{"Content-Type":"application/json"},body:JSON.stringify({kind:"bug",message:"Synthetic verifier",
