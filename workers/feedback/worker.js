@@ -16,6 +16,14 @@ const MAX_TRAINING_FIELD_LENGTH = 1000;
 const MAX_BODY_BYTES = 1024 * 1024;
 const RATE_LIMIT_WINDOW_SECONDS = 60 * 60;
 const RATE_LIMIT_MAX_POSTS = 20;
+// All clients together: accepted (stored) submissions per hour. One fixed limiter instance.
+const GLOBAL_RATE_LIMIT_NAME = "global";
+const GLOBAL_RATE_LIMIT_MAX_POSTS = 60;
+// Count maps: the app sends a handful of keys per map; keep the largest counts.
+const MAX_COUNT_MAP_ENTRIES = 64;
+// UTF-8 bytes of the stored (pretty-printed) record. A report with every list at the app's
+// own limits measures 460-710 KB, so 256 KiB would refuse real reports from large archives.
+const MAX_STORED_RECORD_BYTES = 768 * 1024;
 const SECURITY_TXT = `Contact: mailto:security@vortexradar.com
 Contact: https://www.vortexradar.com/security-contact/
 Preferred-Languages: en
@@ -104,7 +112,24 @@ export default {
       return json({ error: "storage_not_configured" }, 503, request, env);
     }
 
-    await storeRecord(env, id, record);
+    const serialized = JSON.stringify(record, null, 2);
+    if (new TextEncoder().encode(serialized).byteLength > MAX_STORED_RECORD_BYTES) {
+      return json({ error: "payload_too_large" }, 413, request, env);
+    }
+
+    // Counted last, so only submissions that are about to be stored use the shared budget.
+    const globalRateLimit = await checkGlobalRateLimit(env);
+    if (!globalRateLimit.ok) {
+      return json(
+        { error: "rate_limited" },
+        429,
+        request,
+        env,
+        { "Retry-After": String(globalRateLimit.retryAfterSeconds) }
+      );
+    }
+
+    await storeRecord(env, id, record, serialized);
 
     return json({ ok: true, id }, 202, request, env);
   },
@@ -124,18 +149,39 @@ async function checkRateLimit(request, env) {
   return response.json();
 }
 
+// Client names are 64 hex characters, so the fixed name cannot collide with a client.
+async function checkGlobalRateLimit(env) {
+  const objectID = env.FEEDBACK_RATE_LIMITER.idFromName(GLOBAL_RATE_LIMIT_NAME);
+  const response = await env.FEEDBACK_RATE_LIMITER.get(objectID).fetch(
+    `https://rate-limit/check?max=${GLOBAL_RATE_LIMIT_MAX_POSTS}`,
+    { method: "POST" }
+  );
+  return response.json();
+}
+
+// The limiter is reachable only through the Worker's own binding. No `max` means the per-client cap.
+function rateLimitMaxPosts(request) {
+  try {
+    const max = Number(new URL(typeof request === "string" ? request : request.url).searchParams.get("max"));
+    return Number.isSafeInteger(max) && max >= 1 && max <= 100000 ? max : RATE_LIMIT_MAX_POSTS;
+  } catch {
+    return RATE_LIMIT_MAX_POSTS;
+  }
+}
+
 export class FeedbackRateLimiter {
   constructor(state) {
     this.state = state;
   }
 
-  async fetch() {
+  async fetch(request) {
+    const maxPosts = rateLimitMaxPosts(request);
     const now = Date.now();
     const windowStart = Math.floor(now / (RATE_LIMIT_WINDOW_SECONDS * 1000));
     const result = await this.state.storage.transaction(async (storage) => {
       const stored = await storage.get("current");
       const current = stored?.windowStart === windowStart ? stored : { windowStart, count: 0 };
-      if (current.count >= RATE_LIMIT_MAX_POSTS) {
+      if (current.count >= maxPosts) {
         const nextWindowAt = (windowStart + 1) * RATE_LIMIT_WINDOW_SECONDS * 1000;
         return { ok: false, retryAfterSeconds: Math.max(1, Math.ceil((nextWindowAt - now) / 1000)) };
       }
@@ -305,6 +351,24 @@ function extensionCountMap(value) {
   for (const [key, count] of Object.entries(value)) {
     const safeKey = extensionKey(key);
     if (safeKey) result[safeKey] = (result[safeKey] || 0) + numberValue(count);
+  }
+  return boundedCountMap(result);
+}
+
+// Like the array fields, an oversized map is cut down rather than refused. Maps within
+// the limit are returned untouched. Otherwise the largest counts win (earlier key on a tie)
+// and the kept keys stay in their original order.
+function boundedCountMap(map) {
+  const entries = Object.entries(map);
+  if (entries.length <= MAX_COUNT_MAP_ENTRIES) return map;
+  const kept = new Set(entries
+    .map(([key, count], index) => ({ key, count, index }))
+    .sort((a, b) => (b.count - a.count) || (a.index - b.index))
+    .slice(0, MAX_COUNT_MAP_ENTRIES)
+    .map((entry) => entry.key));
+  const result = {};
+  for (const [key, count] of entries) {
+    if (kept.has(key)) result[key] = count;
   }
   return result;
 }
@@ -788,7 +852,7 @@ function countMap(value) {
     const safeKey = aggregateKey(key);
     if (safeKey) result[safeKey] = numberValue(count);
   }
-  return result;
+  return boundedCountMap(result);
 }
 
 function aggregateKey(value) {
@@ -936,9 +1000,8 @@ function isSensitiveSettingPair(key, value) {
     /-?\d{1,3}\.\d{4,}/.test(combined);
 }
 
-async function storeRecord(env, id, record) {
+async function storeRecord(env, id, record, body) {
   const key = `feedback/${record.receivedAt.slice(0, 10)}/${id}.json`;
-  const body = JSON.stringify(record, null, 2);
 
   if (env.FEEDBACK_BUCKET) {
     await env.FEEDBACK_BUCKET.put(key, body, {
