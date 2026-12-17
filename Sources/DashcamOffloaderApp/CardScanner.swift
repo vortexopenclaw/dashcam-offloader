@@ -484,6 +484,18 @@ struct CardScanner {
             hints.append(hint("Vueroid", "Vueroid INF/PARK/PEVENT layout", "medium", evidence))
         }
 
+        // Neoline X-COP hybrids: root Driving plus Event/Parking and INF_ Driving
+        // clips. Family shape only; sibling hybrids likely share it.
+        if folderExists("Driving") && (folderExists("Event") || folderExists("Parking")) &&
+            hasFilenameMatch(#"^INF_\d{8}_\d{6}\.MP4$"#) {
+            var evidence = ["Driving"]
+            for path in ["Event", "Parking"] where folderExists(path) {
+                evidence.append(path)
+            }
+            evidence.append("INF_YYYYMMDD_HHMMSS.MP4 filenames")
+            hints.append(hint("Neoline", "Neoline X-COP Driving/Event/Parking layout", "medium", evidence))
+        }
+
         if folderExists("VIDEO") && folderExists("PROTECTED") && hasFilenameMatch(#"^\d{8}_\d{6}_[LRB]\.MP4$"#) {
             hints.append(hint("Cansonic", "Cansonic UltraDash multi-channel layout", "medium", ["VIDEO", "PROTECTED", "L/R/B channel suffix filenames"]))
         }

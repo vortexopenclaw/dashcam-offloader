@@ -576,6 +576,7 @@ enum VerificationTest {
             guard ObservedChannelVerification.run(profiles: profiles),
                   DDPAIZ100Verification.run(profiles: profiles),
                   DDPAIMini3XVerification.run(profiles: profiles),
+                  NeolineVerification.run(profiles: profiles),
                   ReservedSlotVerification.run(profiles: profiles),
                   SeventyMaiTimestampVerification.run(),
                   SizeSumVerification.run(),

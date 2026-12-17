@@ -1,0 +1,35 @@
+id: neoline-9300s
+manufacturer: Neoline
+model: X-COP 9300s
+status: manual_only
+confidence: low
+source_notes:
+  - docs/card-profiles/neoline-x-cop-9300s.md
+  - "Owner card scan 2026-12-17 (Vortex Radar test unit): root Driving/Event/Parking folders and INF_YYYYMMDD_HHMMSS.MP4 Driving filenames"
+  - "No model-bearing marker was retained, and the layout is likely shared by other Neoline X-COP hybrids, so this profile is manual-selection only"
+  - "Official product page: https://neoline.com/product-neoline-x-cop-9300s/"
+channels: 1
+folders:
+  - path: Driving
+    mode: continuous
+    validation: app_submission_card_inventory
+  - path: Event
+    mode: event
+    validation: app_submission_card_inventory
+  - path: Parking
+    mode: parking
+    validation: app_submission_card_inventory
+filename_patterns:
+  - pattern: "^INF_(\\d{8})_(\\d{6})\\.MP4$"
+    case_sensitive: false
+    timestamp:
+      date_group: 1
+      time_group: 2
+      format: YYYYMMDD_HHMMSS
+channels:
+  front: front
+exclude:
+  - "._*"
+  - .Trashes/**
+  - .fseventsd/**
+  - .Spotlight-V100/**

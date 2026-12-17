@@ -21,6 +21,7 @@ which applies.
 - Thinkware U3000 Pro - profile drafted from one real card and official documentation.
 - Thinkware U3000 - profile drafted from one real card. 2-channel (F/R), no interior cabin support.
 - Botslab G980H - profile drafted from an app learning submission and real 4CH card sample. Detected from `MISC/G980HMCN5291.TXT`; unknown `360CARDVR` cards should not be assigned this model without exact marker evidence.
+- Neoline X-COP 9300s - manual-selection profile from one owner card scan: root `Driving`/`Event`/`Parking` folders and front-only `INF_YYYYMMDD_HHMMSS.MP4` Driving clips. The layout is likely shared by sibling X-COP hybrids and no model marker was retained, so the scanner reports a Neoline layout hint instead of an exact model. See [card evidence](card-profiles/neoline-x-cop-9300s.md).
 - Vueroid H1 QHD Infinite - public front-only seed profile restored from historical firmware V0.5.9 card evidence, with exact H1 config recognition. Exact parking subtype and current retail firmware behavior remain unverified. See [historical evidence](card-profiles/vueroid-h1.md).
 - Vueroid S1 4K Infinite - base model profile with 1CH, 2CH, and 3CH variants. One real 3CH sample card inspected.
 - Vueroid S1 QHD Infinite - exact config-metadata detection with 1CH, 2CH, and 3CH variants learned from four app submissions; firmware 1.0.4 30 fps 3CH, 60 fps front-only, 5 fps time-lapse parking, and 30 fps parking-impact behavior observed.
