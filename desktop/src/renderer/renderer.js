@@ -28,13 +28,27 @@ byId("source-button").addEventListener("click", async () => {
   const selected = await window.offloader.chooseSourceFolder();
   if (!selected) return;
   state.sourceToken = selected.token;
+  state.media = [];
+  byId("items").replaceChildren();
+  byId("summary").textContent = "Select a source to find eligible media.";
+  updateDownloadButton();
   byId("source-path").textContent = selected.displayName;
   setStatus("Scanning source...");
   try {
-    state.media = await window.offloader.scanSource(selected.token);
+    const { media, unreadable } = await window.offloader.scanSource(selected.token);
+    // A newer source was chosen while this one was scanning; its list wins.
+    if (state.sourceToken !== selected.token) return;
+    state.media = media;
     renderMedia();
-    setStatus(state.media.length ? "Review the queue, then choose a download folder." : "No eligible media was found in that folder.");
-  } catch (error) { setStatus(error.message, true); }
+    if (unreadable.length) {
+      setStatus(`The list is incomplete. Could not read: ${unreadable.slice(0, 5).join(", ")}${unreadable.length > 5 ? `, and ${unreadable.length - 5} more` : ""}.`, true);
+    } else {
+      setStatus(state.media.length ? "Review the queue, then choose a download folder." : "No eligible media was found in that folder.");
+    }
+  } catch (error) {
+    if (state.sourceToken !== selected.token) return;
+    setStatus(error.message, true);
+  }
   updateDownloadButton();
 });
 

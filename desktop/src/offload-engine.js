@@ -4,7 +4,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 
 const MEDIA_EXTENSIONS = new Set([".3gp", ".avi", ".jpeg", ".jpg", ".m4v", ".mkv", ".mov", ".mp4", ".png", ".webm"]);
-const EXCLUDED_DIRECTORIES = new Set([".spotlight-v100", ".trashes", "system volume information"]);
+const EXCLUDED_DIRECTORIES = new Set([".spotlight-v100", ".trashes", "$recycle.bin", "lost+found", "system volume information"]);
 
 // pathModule is injectable so Windows drive semantics are testable on any host.
 function isPathWithin(childPath, parentPath, pathModule = path) {
@@ -46,6 +46,14 @@ async function sha256(filePath) {
 
 class UnsafeCopyItemError extends Error {}
 
+// One clip that cannot be read (permissions, bad card sector) must not stop the
+// others. Only call this for source reads: destination errors still end the run.
+function asSourceReadError(error) {
+  return ["EACCES", "EPERM", "EIO", "EBUSY", "UNKNOWN"].includes(error.code)
+    ? new UnsafeCopyItemError("The source file could not be read and was not copied.")
+    : error;
+}
+
 // O_NOFOLLOW refuses a final-component symlink; O_NONBLOCK keeps a named pipe or
 // device from blocking the open. Both are 0 where the platform lacks them.
 const SOURCE_OPEN_FLAGS = fsSync.constants.O_RDONLY |
@@ -80,7 +88,7 @@ async function openVerifiedSource(item) {
     if (["ENOENT", "ENOTDIR", "ELOOP", "EMLINK", "ENXIO"].includes(error.code)) {
       throw new UnsafeCopyItemError("The source changed since the scan and was not copied.");
     }
-    throw error;
+    throw asSourceReadError(error);
   }
 }
 
@@ -115,19 +123,23 @@ function hashStream(stream) {
 // Copy from the verified descriptor into a file this call created exclusively.
 // Returns the SHA-256 of the bytes that were read from the source.
 async function copyFromHandle(sourceHandle, destinationPath) {
+  const sourceStat = await sourceHandle.stat();
   const destinationHandle = await fs.open(destinationPath, "wx");
   try {
     const hash = crypto.createHash("sha256");
     const buffer = Buffer.allocUnsafe(1024 * 1024);
     let position = 0;
     while (true) {
-      const { bytesRead } = await sourceHandle.read(buffer, 0, buffer.length, position);
+      const { bytesRead } = await sourceHandle.read(buffer, 0, buffer.length, position)
+        .catch((error) => { throw asSourceReadError(error); });
       if (bytesRead === 0) break;
       const chunk = buffer.subarray(0, bytesRead);
       hash.update(chunk);
       await destinationHandle.writeFile(chunk);
       position += bytesRead;
     }
+    // Keep the recording's file date. Some drives refuse this; the copy is still good.
+    await destinationHandle.utimes(sourceStat.atime, sourceStat.mtime).catch(() => {});
     await destinationHandle.sync();
     return hash.digest("hex");
   } catch (error) {
@@ -139,7 +151,9 @@ async function copyFromHandle(sourceHandle, destinationPath) {
   }
 }
 
-async function scanSource(sourcePath) {
+// onUnreadable receives the relative path of anything below the source that could
+// not be read, so an incomplete list is never presented as a complete one.
+async function scanSource(sourcePath, onUnreadable = () => {}) {
   const root = path.resolve(sourcePath);
   const rootStat = await fs.stat(root);
   if (!rootStat.isDirectory()) throw new Error("The selected source must be a folder.");
@@ -149,7 +163,14 @@ async function scanSource(sourcePath) {
   let visitedEntries = 0;
   while (pendingDirectories.length > 0) {
     const directoryPath = pendingDirectories.pop();
-    const entries = await fs.readdir(directoryPath, { withFileTypes: true });
+    let entries;
+    try {
+      entries = await fs.readdir(directoryPath, { withFileTypes: true });
+    } catch (error) {
+      if (directoryPath === root) throw error;
+      onUnreadable(path.relative(root, directoryPath));
+      continue;
+    }
     for (const entry of entries) {
       visitedEntries += 1;
       if (visitedEntries > 500000) throw new Error("The selected source contains too many entries to scan safely.");
@@ -160,7 +181,13 @@ async function scanSource(sourcePath) {
         continue;
       }
       if (!entry.isFile() || !MEDIA_EXTENSIONS.has(path.extname(entry.name).toLowerCase())) continue;
-      const stat = await fs.stat(entryPath);
+      let stat;
+      try {
+        stat = await fs.stat(entryPath);
+      } catch {
+        onUnreadable(path.relative(root, entryPath));
+        continue;
+      }
       media.push({
         sourcePath: entryPath,
         relativePath: path.relative(root, entryPath),
@@ -203,7 +230,8 @@ async function executeCopy(plan, onProgress = () => {}) {
         // lstat: a symbolic link at the destination is a conflict, never a write target.
         const destinationStat = await fs.lstat(item.destinationPath);
         if (destinationStat.isFile() && destinationStat.size === item.bytes &&
-            await hashStream(sourceHandle.createReadStream({ autoClose: false, start: 0 })) === await sha256(item.destinationPath)) {
+            await hashStream(sourceHandle.createReadStream({ autoClose: false, start: 0 }))
+              .catch((error) => { throw asSourceReadError(error); }) === await sha256(item.destinationPath)) {
           skipped += 1;
           onProgress({ index: index + 1, total: plan.length, item, status: "Skipped" });
           continue;

@@ -45,9 +45,12 @@ app.whenReady().then(() => {
     const result = await dialog.showOpenDialog({ title, properties: ["openDirectory"] });
     return result.canceled ? null : access.approveFolder(kind, result.filePaths[0]);
   });
-  ipcMain.handle("scan-source", (event, sourceToken) => {
+  ipcMain.handle("scan-source", async (event, sourceToken) => {
     assertTrustedSender(event, rendererURL);
-    return access.scanApprovedSource(sourceToken, scanSource);
+    const unreadable = [];
+    const media = await access.scanApprovedSource(sourceToken, (sourcePath) =>
+      scanSource(sourcePath, (relativePath) => unreadable.push(relativePath)));
+    return { media, unreadable };
   });
   ipcMain.handle("copy-plan", (event, sourceToken, destinationToken) => {
     assertTrustedSender(event, rendererURL);
