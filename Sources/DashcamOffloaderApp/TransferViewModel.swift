@@ -1520,36 +1520,62 @@ final class TransferViewModel: ObservableObject {
         }
         // A selected source path is not evidence that a scan completed. Refuse
         // stale previews and missing metadata instead of submitting folder-only data.
-        let submittedScan: FeedbackScanSnapshot?
-        if kind == .training || includeScan {
-            guard !isScanning, scanSummary.hasScan,
-                  let scanSnapshot, scanRevisionAtPreview == scanRevision,
-                  let currentScan = makeFeedbackScanSnapshot(),
-                  currentScan.scannedFiles > 0, currentScan.copyableItems > 0,
-                  scanSnapshot == currentScan else {
-                feedbackMessage = "Card scan is incomplete or has changed. Finish scanning and reopen the submission window."
+        let staleScanMessage = "Card scan is incomplete or has changed. Finish scanning and reopen the submission window."
+        let needsScan = kind == .training || includeScan
+        if needsScan {
+            guard scanSnapshot != nil, scanRevisionAtPreview == scanRevision, feedbackScanInputs() != nil else {
+                feedbackMessage = staleScanMessage
                 return
             }
-            submittedScan = currentScan
-        } else {
-            submittedScan = nil
         }
 
         isSubmittingFeedback = true
-        feedbackMessage = "Submitting feedback..."
+        feedbackMessage = needsScan ? "Checking the card scan..." : "Submitting feedback..."
 
-        let submission = FeedbackSubmission(
-            kind: kind,
-            message: trimmedMessage,
-            contact: contact.trimmingCharacters(in: .whitespacesAndNewlines),
-            appVersion: appVersionString(),
-            createdAt: ISO8601DateFormatter().string(from: Date()),
-            training: training,
-            // Rebuild and compare with the reviewed preview to reject a changed
-            // card or stale learning sheet before the network request begins.
-            scan: submittedScan
-        )
+        Task {
+            var submittedScan: FeedbackScanSnapshot?
+            if needsScan {
+                // Rebuild and compare with the reviewed preview to reject a changed
+                // card or stale learning sheet before the network request begins.
+                submittedScan = await confirmedFeedbackScan(preview: scanSnapshot, revision: scanRevisionAtPreview)
+                guard submittedScan != nil else {
+                    feedbackMessage = staleScanMessage
+                    isSubmittingFeedback = false
+                    return
+                }
+                feedbackMessage = "Submitting feedback..."
+            }
+            sendFeedback(
+                FeedbackSubmission(
+                    kind: kind,
+                    message: trimmedMessage,
+                    contact: contact.trimmingCharacters(in: .whitespacesAndNewlines),
+                    appVersion: appVersionString(),
+                    createdAt: ISO8601DateFormatter().string(from: Date()),
+                    training: training,
+                    scan: submittedScan
+                ),
+                successMessage: successMessage,
+                onSuccess: onSuccess
+            )
+        }
+    }
 
+    /// The card as it is now, only when it still equals what the user reviewed.
+    func confirmedFeedbackScan(preview: FeedbackScanSnapshot?, revision: Int?) async -> FeedbackScanSnapshot? {
+        guard let preview, revision == scanRevision,
+              let current = await prepareFeedbackScanSnapshot(),
+              revision == scanRevision,
+              current.scannedFiles > 0, current.copyableItems > 0,
+              preview == current else { return nil }
+        return current
+    }
+
+    private func sendFeedback(
+        _ submission: FeedbackSubmission,
+        successMessage: String,
+        onSuccess: (@MainActor () -> Void)?
+    ) {
         Task { [weak self, feedbackService] in
             do {
                 _ = try await feedbackService.submit(submission)
@@ -1564,14 +1590,79 @@ final class TransferViewModel: ObservableObject {
         }
     }
 
-    func makeFeedbackScanSnapshot() -> FeedbackScanSnapshot? {
+    /// Main-actor state behind one feedback summary, captured so the card can be read elsewhere.
+    private struct FeedbackScanInputs: Equatable, Sendable {
+        let sourceRoot: URL?
+        let files: [URL]
+        let clips: [ClipItem]
+        let scanSummary: ScanSummary
+        let selectedProfile: DashcamProfile?
+        let selectedProfileWasManuallyChosen: Bool
+        let identifiedCamera: IdentifiedCamera?
+        let detectionCandidates: [DetectionCandidate]
+        let diagnostics: [ScanDiagnosticEntry]
+        let discovery: GenericCardDiscovery?
+        let componentEntries: [ComponentMetadata]
+        let componentCoverage: ComponentMetadataCoverage
+    }
+
+    private func feedbackScanInputs() -> FeedbackScanInputs? {
         guard !isScanning, scanSummary.hasScan,
               selectedSource?.url.path == scanSummary.sourcePath,
               lastScannedFiles.count == scanSummary.scannedFiles else { return nil }
+        return FeedbackScanInputs(
+            sourceRoot: lastEffectiveScanSourceURL ?? selectedSource?.url,
+            files: lastScannedFiles,
+            clips: clips,
+            scanSummary: scanSummary,
+            selectedProfile: selectedProfile,
+            selectedProfileWasManuallyChosen: selectedProfileWasManuallyChosen,
+            identifiedCamera: identifiedCamera,
+            detectionCandidates: detectionCandidates,
+            diagnostics: lastScanDiagnostics,
+            discovery: discovery,
+            componentEntries: componentMetadata.entries,
+            componentCoverage: componentMetadata.coverage
+        )
+    }
 
-        let requestedSourceRoot = selectedSource?.url
-        let sourceRoot = lastEffectiveScanSourceURL ?? requestedSourceRoot
-        let safeFiles = lastScannedFiles.filter { isSafeTrainingSample($0, sourceRoot: sourceRoot) }
+    /// Reads the card on the calling thread. The app uses prepareFeedbackScanSnapshot();
+    /// this is for command-line diagnostics and verification.
+    func makeFeedbackScanSnapshot() -> FeedbackScanSnapshot? {
+        guard let inputs = feedbackScanInputs() else { return nil }
+        let built = buildFeedbackScanSnapshot(inputs)
+        observedMultitrackRevision = built.hasMultitrackVideo ? scanRevision : nil
+        return built.snapshot
+    }
+
+    /// Same summary, with the folder listing and video inspection off the main actor.
+    /// Returns nil when the scan, source or profile changed while the card was being read.
+    func prepareFeedbackScanSnapshot(
+        beforeAcceptanceHook: (@MainActor () -> Void)? = nil
+    ) async -> FeedbackScanSnapshot? {
+        guard let inputs = feedbackScanInputs() else { return nil }
+        let revision = scanRevision
+        let worker = Task.detached(priority: .userInitiated) { self.buildFeedbackScanSnapshot(inputs) }
+        let built = await withTaskCancellationHandler {
+            await worker.value
+        } onCancel: {
+            worker.cancel()
+        }
+        beforeAcceptanceHook?()
+        // A cancelled build may be partial, so it is never returned.
+        guard !Task.isCancelled, revision == scanRevision, feedbackScanInputs() == inputs else { return nil }
+        observedMultitrackRevision = built.hasMultitrackVideo ? revision : nil
+        return built.snapshot
+    }
+
+    nonisolated private func buildFeedbackScanSnapshot(
+        _ inputs: FeedbackScanInputs
+    ) -> (snapshot: FeedbackScanSnapshot, hasMultitrackVideo: Bool) {
+        let sourceRoot = inputs.sourceRoot
+        let clips = inputs.clips
+        let eligibleClips = clips.filter { $0.excludedReason == nil }
+        let scanSummary = inputs.scanSummary
+        let safeFiles = inputs.files.filter { isSafeTrainingSample($0, sourceRoot: sourceRoot) }
 
         let extensionCounts = Dictionary(grouping: safeFiles) { url in
             FeedbackExtensionKey.key(for: url)
@@ -1637,8 +1728,7 @@ final class TransferViewModel: ObservableObject {
         }
         let mediaFileSamples = CardLearningStructure.mediaSamples(clips: safeEligibleClips + safeReservedSlotClips, sourceRoot: sourceRoot,
             paths: &learningPaths, sourceIdentifiers: identifiers)
-        observedMultitrackRevision = nil
-        let videoSpecSamples = makeVideoSpecSamples(
+        let (videoSpecSamples, hasMultitrackVideo) = makeVideoSpecSamples(
             from: representativeVideoClips(safeEligibleClips),
             sourceRoot: sourceRoot
         )
@@ -1666,11 +1756,11 @@ final class TransferViewModel: ObservableObject {
         // Private upload authority is the bounded typed extractor, never the
         // legacy printable-fragment/redaction helpers (which also reread files).
         // Keep only a small compatibility projection of already validated settings.
-        let settingSnapshots = (discovery?.observations ?? []).filter { $0.field == "setting" }.prefix(20).map {
+        let settingSnapshots = (inputs.discovery?.observations ?? []).filter { $0.field == "setting" }.prefix(20).map {
             FeedbackSettingSnapshot(relativePath: "", keys: [$0.key], safeValues: [$0.key: $0.value])
         }
 
-        let candidates = detectionCandidates.prefix(8).map { candidate in
+        let candidates = inputs.detectionCandidates.prefix(8).map { candidate in
             FeedbackCandidateSnapshot(
                 profileID: candidate.profile.id,
                 profileName: candidate.profile.displayName,
@@ -1680,7 +1770,7 @@ final class TransferViewModel: ObservableObject {
             )
         }
 
-        let feedbackIdentifiedCamera = identifiedCamera.map { camera in
+        let feedbackIdentifiedCamera = inputs.identifiedCamera.map { camera in
             IdentifiedCamera(
                 manufacturer: camera.manufacturer,
                 model: camera.model,
@@ -1688,7 +1778,7 @@ final class TransferViewModel: ObservableObject {
                 isSupported: camera.isSupported
             )
         }
-        let feedbackDiagnostics = lastScanDiagnostics.prefix(40).map { diagnostic in
+        let feedbackDiagnostics = inputs.diagnostics.prefix(40).map { diagnostic in
             ScanDiagnosticEntry(
                 stage: diagnostic.stage,
                 profileID: diagnostic.profileID,
@@ -1706,8 +1796,8 @@ final class TransferViewModel: ObservableObject {
             effectiveSourceName: nil,
             effectiveSourceRelativePath: nil,
             identifiedCamera: feedbackIdentifiedCamera,
-            selectedProfileID: selectedProfile?.id,
-            selectedProfileName: selectedProfile?.displayName,
+            selectedProfileID: inputs.selectedProfile?.id,
+            selectedProfileName: inputs.selectedProfile?.displayName,
             scannedFiles: scanSummary.scannedFiles,
             copyableItems: scanSummary.copyableItems,
             excludedItems: scanSummary.excludedItems,
@@ -1740,29 +1830,29 @@ final class TransferViewModel: ObservableObject {
             scanDiagnostics: Array(feedbackDiagnostics),
             mediaFileSamples: mediaFileSamples
         )
-        snapshot.discovery = discovery
-        if componentMetadata.coverage.inspectedFiles > 0 || componentMetadata.coverage.limited {
-            snapshot.componentMetadata = componentMetadata.entries
-            snapshot.componentMetadataCoverage = componentMetadata.coverage
+        snapshot.discovery = inputs.discovery
+        if inputs.componentCoverage.inspectedFiles > 0 || inputs.componentCoverage.limited {
+            snapshot.componentMetadata = inputs.componentEntries
+            snapshot.componentMetadataCoverage = inputs.componentCoverage
         }
-        snapshot.selectedProfileWasManuallyChosen = selectedProfileWasManuallyChosen
+        snapshot.selectedProfileWasManuallyChosen = inputs.selectedProfileWasManuallyChosen
         let inventoriedMedia = safeFiles.filter {
             ClipItem.videoExtensions.contains($0.pathExtension.lowercased()) || ClipItem.photoExtensions.contains($0.pathExtension.lowercased())
         }
         snapshot.finishPrivateEvidence(inventoriedMedia: inventoriedMedia.count,
             inventoriedVideos: inventoriedMedia.filter { ClipItem.videoExtensions.contains($0.pathExtension.lowercased()) }.count,
             measuredVideos: videoSpecSamples.count)
-        return snapshot
+        return (snapshot, hasMultitrackVideo)
     }
 
-    private func sanitizedRelativePath(for clip: ClipItem, sourceRoot: URL?) -> String {
+    nonisolated private func sanitizedRelativePath(for clip: ClipItem, sourceRoot: URL?) -> String {
         if let sourceRoot {
             return clip.sourceURL.relativePath(from: sourceRoot)
         }
         return clip.relativePath
     }
 
-    private func sanitizedRelativePath(for fileURL: URL, sourceRoot: URL?) -> String {
+    nonisolated private func sanitizedRelativePath(for fileURL: URL, sourceRoot: URL?) -> String {
         if let sourceRoot {
             return fileURL.relativePath(from: sourceRoot)
         }
@@ -1777,7 +1867,7 @@ final class TransferViewModel: ObservableObject {
         return effectiveSourceRoot.relativePath(from: requestedSourceRoot)
     }
 
-    private func isSafeTrainingSample(_ fileURL: URL, sourceRoot: URL?) -> Bool {
+    nonisolated private func isSafeTrainingSample(_ fileURL: URL, sourceRoot: URL?) -> Bool {
         let relativePath = sanitizedRelativePath(for: fileURL, sourceRoot: sourceRoot)
         let lowerPath = relativePath.lowercased()
         let filename = fileURL.lastPathComponent
@@ -1796,7 +1886,7 @@ final class TransferViewModel: ObservableObject {
         return true
     }
 
-    private func isSafeTrainingDirectory(relativePath: String) -> Bool {
+    nonisolated private func isSafeTrainingDirectory(relativePath: String) -> Bool {
         let lowerPath = relativePath.lowercased()
         let components = lowerPath.split(separator: "/").map(String.init)
         guard !components.isEmpty else { return true }
@@ -1818,12 +1908,12 @@ final class TransferViewModel: ObservableObject {
         return true
     }
 
-    private func isKnownPlaceholderFile(_ filename: String) -> Bool {
+    nonisolated private func isKnownPlaceholderFile(_ filename: String) -> Bool {
         let lower = filename.lowercased()
         return lower.hasPrefix(".preallocfile") || lower.hasPrefix(".prealloc_file")
     }
 
-    private func containsSensitiveTrainingPath(_ lowerPath: String) -> Bool {
+    nonisolated private func containsSensitiveTrainingPath(_ lowerPath: String) -> Bool {
         let sensitiveFragments = [
             "bt_ssid",
             "ssid",
@@ -1847,14 +1937,14 @@ final class TransferViewModel: ObservableObject {
         return sensitiveFragments.contains { lowerPath.contains($0) }
     }
 
-    private func isMediaLikeFile(_ fileURL: URL) -> Bool {
+    nonisolated private func isMediaLikeFile(_ fileURL: URL) -> Bool {
         let ext = fileURL.pathExtension.lowercased()
         return ClipItem.videoExtensions.contains(ext) ||
             ClipItem.photoExtensions.contains(ext) ||
             ClipItem.gpsExtensions.contains(ext)
     }
 
-    private func isPotentialSettingsFile(_ fileURL: URL, sourceRoot: URL?) -> Bool {
+    nonisolated private func isPotentialSettingsFile(_ fileURL: URL, sourceRoot: URL?) -> Bool {
         let relativePath = sanitizedRelativePath(for: fileURL, sourceRoot: sourceRoot)
         let lowerPath = relativePath.lowercased()
         let ext = fileURL.pathExtension.lowercased()
@@ -1882,7 +1972,7 @@ final class TransferViewModel: ObservableObject {
         return ["ini", "cfg", "conf", "json", "txt", "log"].contains(ext)
     }
 
-    private func makeFolderSummaries(from files: [URL], sourceRoot: URL?) -> [FeedbackFolderSummary] {
+    nonisolated private func makeFolderSummaries(from files: [URL], sourceRoot: URL?) -> [FeedbackFolderSummary] {
         var grouped: [String: [URL]] = [:]
         for fileURL in files {
             let relativePath = sanitizedRelativePath(for: fileURL, sourceRoot: sourceRoot)
@@ -1920,7 +2010,7 @@ final class TransferViewModel: ObservableObject {
             }
     }
 
-    private func makeDirectorySummaries(sourceRoot: URL?) -> [FeedbackDirectorySummary] {
+    nonisolated private func makeDirectorySummaries(sourceRoot: URL?) -> [FeedbackDirectorySummary] {
         guard let sourceRoot else { return [] }
 
         let fileManager = FileManager.default
@@ -1937,6 +2027,7 @@ final class TransferViewModel: ObservableObject {
         var directories: Set<String> = ["."]
 
         for case let url as URL in enumerator {
+            if Task.isCancelled { return [] }
             let relativePath = sanitizedRelativePath(for: url, sourceRoot: sourceRoot)
             let values = try? url.resourceValues(forKeys: [.isDirectoryKey])
             let isDirectory = values?.isDirectory == true
@@ -1992,7 +2083,7 @@ final class TransferViewModel: ObservableObject {
             }
     }
 
-    private func parentDirectoryPath(for relativePath: String) -> String {
+    nonisolated private func parentDirectoryPath(for relativePath: String) -> String {
         guard let slashIndex = relativePath.lastIndex(of: "/") else {
             return "."
         }
@@ -2160,7 +2251,7 @@ final class TransferViewModel: ObservableObject {
         return Array(selected.prefix(8))
     }
 
-    private func representativeVideoClips(_ clips: [ClipItem]) -> [ClipItem] {
+    nonisolated private func representativeVideoClips(_ clips: [ClipItem]) -> [ClipItem] {
         CardLearningVideoSampler.select(clips)
     }
 
@@ -2171,12 +2262,17 @@ final class TransferViewModel: ObservableObject {
         return lhs.relativePath.localizedStandardCompare(rhs.relativePath) == .orderedAscending
     }
 
-    private func makeVideoSpecSamples(from clips: [ClipItem], sourceRoot: URL?) -> [FeedbackVideoSpecSample] {
-        clips.compactMap { clip in
+    nonisolated private func makeVideoSpecSamples(
+        from clips: [ClipItem],
+        sourceRoot: URL?
+    ) -> (samples: [FeedbackVideoSpecSample], hasMultitrackVideo: Bool) {
+        var hasMultitrackVideo = false
+        let samples = clips.compactMap { clip -> FeedbackVideoSpecSample? in
+            if Task.isCancelled { return nil }
             let fileURL = clip.sourceURL
             let asset = AVURLAsset(url: fileURL)
             let videoTracks = asset.tracks(withMediaType: .video)
-            if videoTracks.count > 1 { observedMultitrackRevision = scanRevision }
+            if videoTracks.count > 1 { hasMultitrackVideo = true }
             guard let videoTrack = videoTracks.first else {
                 return nil
             }
@@ -2205,9 +2301,10 @@ final class TransferViewModel: ObservableObject {
                 durationSeconds: duration
             )
         }
+        return (samples, hasMultitrackVideo)
     }
 
-    private func makeVideoSpecSummaries(
+    nonisolated private func makeVideoSpecSummaries(
         from clips: [ClipItem],
         samples: [FeedbackVideoSpecSample],
         sourceRoot: URL?
@@ -2272,7 +2369,7 @@ final class TransferViewModel: ObservableObject {
             }
     }
 
-    private func representativePaths(from sortedPaths: [String], bucket: [ClipItem], sourceRoot: URL?) -> [String] {
+    nonisolated private func representativePaths(from sortedPaths: [String], bucket: [ClipItem], sourceRoot: URL?) -> [String] {
         var selected: [String] = []
         func append(_ path: String?) {
             guard let path, !selected.contains(path) else { return }
@@ -2300,12 +2397,12 @@ final class TransferViewModel: ObservableObject {
         return Array(selected.prefix(10))
     }
 
-    private func feedbackTimestamp(_ date: Date?) -> String? {
+    nonisolated private func feedbackTimestamp(_ date: Date?) -> String? {
         guard let date else { return nil }
         return ISO8601DateFormatter().string(from: date)
     }
 
-    private func videoSpecBucketKey(for clip: ClipItem) -> String {
+    nonisolated private func videoSpecBucketKey(for clip: ClipItem) -> String {
         [
             videoSpecFolder(for: clip.relativePath),
             clip.extensionLowercased,
@@ -2317,21 +2414,21 @@ final class TransferViewModel: ObservableObject {
         ].joined(separator: "\u{1f}")
     }
 
-    private func videoSpecFolder(for relativePath: String) -> String {
+    nonisolated private func videoSpecFolder(for relativePath: String) -> String {
         guard let slashIndex = relativePath.lastIndex(of: "/") else {
             return "."
         }
         return String(relativePath[..<slashIndex])
     }
 
-    private func fileSizeBytes(for fileURL: URL) -> Int64? {
+    nonisolated private func fileSizeBytes(for fileURL: URL) -> Int64? {
         guard let size = try? fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize else {
             return nil
         }
         return Int64(size)
     }
 
-    private func codecName(for track: AVAssetTrack) -> String? {
+    nonisolated private func codecName(for track: AVAssetTrack) -> String? {
         guard let rawDescription = track.formatDescriptions.first else { return nil }
         let description = rawDescription as! CMFormatDescription
         let subtype = CMFormatDescriptionGetMediaSubType(description)

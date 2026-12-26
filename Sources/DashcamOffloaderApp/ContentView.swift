@@ -1463,6 +1463,7 @@ struct FeedbackSheet: View {
     @State private var includeScan = false
     @State private var scanPreview: FeedbackScanSnapshot?
     @State private var previewScanRevision = -1
+    @State private var isPreparingScan = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -1500,9 +1501,10 @@ struct FeedbackSheet: View {
             Toggle("Include private card-scan evidence", isOn: $includeScan)
                 .disabled(!viewModel.scanSummary.hasScan)
                 .onChange(of: includeScan) { _, included in
-                    scanPreview = included ? viewModel.makeFeedbackScanSnapshot() : nil
-                    previewScanRevision = viewModel.scanRevision
+                    scanPreview = nil
+                    isPreparingScan = included
                 }
+            if includeScan, isPreparingScan { ScanSummaryPreparationRow() }
             if includeScan, let scanPreview { PrivateEvidenceReview(snapshot: scanPreview) }
 
             Text("Optional private scan evidence includes original video/photo filenames (which can contain recording dates), relative camera folders, linked measurements, file protection flags, and extracted camera/component model and firmware observations with source/line coverage. Log observations may be historical; raw logs are not sent. Review before submitting. Source names and personal paths are excluded.")
@@ -1546,7 +1548,7 @@ struct FeedbackSheet: View {
                     Label(viewModel.isSubmittingFeedback ? "Submitting" : "Submit", systemImage: "paperplane")
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(viewModel.isSubmittingFeedback || message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabled(viewModel.isSubmittingFeedback || (includeScan && isPreparingScan) || message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
         .padding(24)
@@ -1554,6 +1556,27 @@ struct FeedbackSheet: View {
         .onAppear {
             includeScan = false
             viewModel.feedbackMessage = ""
+        }
+        .task(id: includeScan) {
+            guard includeScan else { return }
+            let revision = viewModel.scanRevision
+            let preview = await viewModel.prepareFeedbackScanSnapshot()
+            guard !Task.isCancelled else { return }
+            scanPreview = preview
+            previewScanRevision = revision
+            isPreparingScan = false
+        }
+    }
+}
+
+private struct ScanSummaryPreparationRow: View {
+    var body: some View {
+        HStack(spacing: 8) {
+            ProgressView()
+                .controlSize(.small)
+            Text("Preparing scan summary...")
+                .font(.caption)
+                .foregroundStyle(.secondary)
         }
     }
 }
@@ -1573,10 +1596,11 @@ struct CardLearningSheet: View {
     @State private var contact = ""
     @State private var scanPreview: FeedbackScanSnapshot?
     @State private var previewScanRevision = -1
+    @State private var isPreparingScan = true
 
     private var canSubmit: Bool {
         !viewModel.isScanning && viewModel.scanSummary.hasScan &&
-            scanPreview != nil && previewScanRevision == viewModel.scanRevision &&
+            !isPreparingScan && scanPreview != nil && previewScanRevision == viewModel.scanRevision &&
             !manufacturer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
             !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
             !viewModel.isSubmittingFeedback
@@ -1691,6 +1715,15 @@ struct CardLearningSheet: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
+            if !viewModel.isScanning && viewModel.scanSummary.hasScan {
+                if isPreparingScan {
+                    ScanSummaryPreparationRow()
+                } else if scanPreview == nil {
+                    Text("Card scan is incomplete or has changed. Finish scanning and reopen this window.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
             if let scanPreview {
                 if viewModel.eligibleClips.contains(where: \.isVideo) &&
                     !scanPreview.videoSpecSummaries.contains(where: { $0.sampleBitrateMin != nil }) {
@@ -1756,9 +1789,19 @@ struct CardLearningSheet: View {
         .frame(width: 620)
         .onAppear {
             viewModel.feedbackMessage = ""
-            scanPreview = viewModel.makeFeedbackScanSnapshot()
-            previewScanRevision = viewModel.scanRevision
-            prefillFromScanIfNeeded()
+            prefillIdentityFromScanIfNeeded()
+        }
+        .task {
+            isPreparingScan = true
+            let revision = viewModel.scanRevision
+            let preview = await viewModel.prepareFeedbackScanSnapshot()
+            guard !Task.isCancelled else { return }
+            scanPreview = preview
+            previewScanRevision = revision
+            isPreparingScan = false
+            // The video metadata read above can show that one file holds several
+            // tracks, which rules out a channel suggestion, so suggest only now.
+            if preview != nil { channelSelection.prefill(viewModel.inferredLearningChannelSetup.count) }
         }
     }
 
@@ -1790,10 +1833,7 @@ struct CardLearningSheet: View {
         String(format: "%.1f Mbps", Double(bitsPerSecond) / 1_000_000)
     }
 
-    private func prefillFromScanIfNeeded() {
-        let inferred = viewModel.inferredLearningChannelSetup
-        channelSelection.prefill(inferred.count)
-
+    private func prefillIdentityFromScanIfNeeded() {
         if viewModel.selectedProfile?.id == DashcamProfile.genericNewDashcam.id {
             if let selectedCatalogModel {
                 if manufacturer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {

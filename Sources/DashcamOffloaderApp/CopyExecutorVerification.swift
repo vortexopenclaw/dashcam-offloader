@@ -61,6 +61,9 @@ enum CopyExecutorVerification {
         guard try await FootageSafetyVerification.run() else {
             return false
         }
+        guard try await FeedbackScanPreparationVerification.run() else {
+            return false
+        }
 
         return await CopyThroughputVerification.run()
     }
