@@ -218,11 +218,15 @@ enum SentryScrubber {
         return Rule(regex: regex, template: template)
     }
 
-    private static let mediaExtensions =
-        "mp4|mov|m4v|avi|mkv|ts|mts|m2ts|hevc|h264|h265|264|265|jpg|jpeg|heic|png|dng|insv|lrv|thm|nmea|gpx|kml|gps"
+    private static let mediaExtensions = ClipItem.videoExtensions.union(ClipItem.photoExtensions).union([
+        "m4v", "hevc", "h264", "h265", "264", "265", "dng", "insv", "lrv", "thm", "nmea", "gpx", "kml", "gps",
+    ]).sorted().joined(separator: "|")
 
+    /// Names can contain spaces, apostrophes and brackets, so only a slash, a double quote or a line
+    /// break ends one. An unquoted name takes the words before it along: losing context is safer
+    /// than sending part of a name. 255 is the longest filename.
     nonisolated(unsafe) private static let mediaFilename = try? NSRegularExpression(
-        pattern: "[^/\\\\\\s\"'<>:()\\[\\]]+\\.(\(mediaExtensions))(?![A-Za-z0-9])",
+        pattern: "[^/\"“”\\r\\n]{1,255}?\\.(\(mediaExtensions))(?![A-Za-z0-9])",
         options: [.caseInsensitive]
     )
 
@@ -410,6 +414,25 @@ enum SentryScrubberVerification {
         let required = ["<redacted>/Movies/", ".MP4", "<serial>", "<gps>", "smb://<host>", "<ip>"]
         for value in required where !scrubbed.contains(value) {
             print("SENTRY SCRUBBER FAIL: expected \(value) in \(scrubbed)")
+            return false
+        }
+        // Names with spaces, apostrophes or brackets must not leave a readable part behind.
+        let privateNames = [
+            "No video track in “20261122_101500_0001F Jane Doe crash.MP4”.",
+            "No video track in 20261122_101500_0001F Jane Doe crash.MP4.",
+            "“Jane Doe's trip (home).mov” couldn’t be opened.",
+            "/Volumes/Card/DCIM/Jane Doe crash.3gp failed",
+            "Jane Doe.bmp", "Jane Doe.gpr", "Jane Doe.arw",
+        ]
+        for value in privateNames {
+            let result = SentryScrubber.scrub(value)
+            guard !["Jane", "Doe", "crash", "trip", "home", "20261122"].contains(where: result.contains), result.contains("<file-") else {
+                print("SENTRY SCRUBBER FAIL: filename survived in \(result)")
+                return false
+            }
+        }
+        guard SentryScrubber.scrub(privateNames[0]).hasPrefix("No video track in “<file-") else {
+            print("SENTRY SCRUBBER FAIL: quoted filename should keep the message around it")
             return false
         }
         // Source-file frame names and exception types must stay readable.

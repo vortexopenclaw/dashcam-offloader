@@ -466,7 +466,7 @@ extension CardScanner {
     func firstVersionValue(in raw: String, keys: [String]) -> String? {
         for key in keys {
             let normalizedKey = key.lowercased().filter { !$0.isWhitespace }
-            for line in raw.split(whereSeparator: { $0 == "\n" || $0 == "\r" }) {
+            for line in raw.split(whereSeparator: \.isNewline) {
                 let text = String(line)
                 let separators: [Character] = [":", "="]
                 guard let separatorIndex = text.firstIndex(where: { separators.contains($0) }) else {

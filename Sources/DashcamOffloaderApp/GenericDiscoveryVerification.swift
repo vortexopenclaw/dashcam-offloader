@@ -49,6 +49,11 @@ enum GenericDiscoveryVerification {
         try require(structured.observations.count == 2 && structured.observations[0].key == "model_name" && structured.observations[0].line == 4 && structured.observations[1].line == 5 && structured.observations[0].record != structured.observations[1].record, "nested lexical line/record and canonical keys")
         let lineJSON = try single(Data("{\"model\":\"Line A1\"}\n{\"model\":\"Line B2\"}\n".utf8))
         try require(lineJSON.observations.count == 2 && lineJSON.observations[1].line == 2 && lineJSON.observations[1].record == 1, "line JSON separated records")
+        for text in ["\n{\n\"model\":\"Alpha A1\",\n\"fps\":30\n}\n", "[camera]\nquality=high\nmodel=Alpha A1\n"] {
+            let unix = try single(Data(text.utf8)).observations.map(\.line)
+            let windows = try single(Data(text.replacingOccurrences(of: "\n", with: "\r\n").utf8)).observations.map(\.line)
+            try require(unix.count == 2 && windows == unix, "CRLF line numbers: \(windows) instead of \(unix)")
+        }
         let repeatedINI = try single(Data("[camera]\nmodel=Alpha A1\nfw=1.2\nmodel=FutureCam X9\nfw=2.3\nnotice {\"model\":\"Mixed M3\"}\nmodel=Tail T4\nfw=3.4\n".utf8))
         try require(repeatedINI.observations.map(\.record) == [0,0,1,1,2,3,3], "repeated INI declarations and mixed JSON use distinct records")
         for (key, value) in [("model", "Call Alice at home"), ("manufacturer", "John Smith"), ("model", "AB12CD34EF56"), ("model", "AA-BB-CC-DD-EE-FF"), ("model", "A1-B2-C3-D4-E5-F6"), ("model", "A123456789"), ("firmware", "127.0.0.1"), ("firmware", "169.254.1.2"), ("firmware", "10\u{2e}1\u{2e}2\u{2e}3"), ("width", "0"), ("height", "16385"), ("fps", "241"), ("bitrate", "1000000001")] {
@@ -110,6 +115,8 @@ enum GenericDiscoveryVerification {
         try require(capped.coverage.inventoriedCandidates == 260 && capped.coverage.inspectedFiles == 256 && capped.coverage.uninspectedFiles == 4 && capped.sources.count == 128 && capped.observations.count == 128 && capped.coverage.omittedObservations == 128 && capped.coverage.limited && capped.coverage.multipleModelValues, "candidate/source/fact caps")
         let inventoriedBudget = GenericCardDiscovery.read(source: card.appendingPathComponent("budget"))
         try require(inventoriedBudget.coverage.inventoriedCandidates == 260 && inventoriedBudget.coverage.uninspectedFiles == 4 && inventoriedBudget.coverage.multipleModelValues, "real directory inventory counts beyond cap")
+        let entryCapped = GenericCardDiscovery.read(source: card.appendingPathComponent("budget"), entryLimit: 10).coverage
+        try require(entryCapped.inventoriedCandidates == 10 && entryCapped.limited && entryCapped.reasons["file_limit"] == 1, "inventory entry cap")
         let full = try put("full-budget", Data(repeating: 32, count: 65536))
         let bytes = GenericCardDiscovery.read(source: card, files: Array(repeating: full, count: 66))
         try require(bytes.coverage.bytesRead == 4194304 && bytes.coverage.inspectedFiles == 64 && bytes.coverage.reasons["byte_limit"] == 2, "aggregate byte cap")

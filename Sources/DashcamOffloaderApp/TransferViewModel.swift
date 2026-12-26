@@ -63,6 +63,9 @@ final class TransferViewModel: ObservableObject {
     private var lastEffectiveScanSourceURL: URL?
     private var excludedQueueClipIDs: Set<ClipItem.ID> = []
     private var copyTask: Task<Void, Never>?
+    /// Every window's running download. Quitting and updating must see all of them.
+    private static var downloading: [ObjectIdentifier: TransferViewModel] = [:]
+    static var isAnyDownloadRunning: Bool { !downloading.isEmpty }
     private var customSourceNames: [MountedSource.ID: String] = [:]
     private var scanGeneration = 0
     private var profileSelectionRevision = 0
@@ -363,7 +366,17 @@ final class TransferViewModel: ObservableObject {
         defaultChannelDescription(for: count)
     }
 
+    /// The running download belongs to the selected source. Replacing it mid-copy would
+    /// hide Stop, re-enable Eject and allow a second download over the first.
+    private func refuseWhileDownloading() -> Bool {
+        guard copyTask != nil || copyProgress.isRunning else { return false }
+        statusMessage = "Stop the download or let it finish before changing the source"
+        return true
+    }
+
     func refreshSources(userInitiated: Bool = false) {
+        // Mount and activation events retry this; the source list can wait for the download.
+        guard copyTask == nil, !copyProgress.isRunning else { return }
         let previousSource = selectedSource
         let discoveredSources = scanner.discoverMountedSources(showAllVolumes: showAllVolumes)
             .filter { !isOutputDirectorySource($0) }
@@ -390,7 +403,8 @@ final class TransferViewModel: ObservableObject {
            let refreshedSource = mountedSources.first(where: { $0.id == previousSource.id }) {
             selectedSource = refreshedSource
         } else {
-            selectedSource = mountedSources.first
+            // Regular Video starts from a folder the user picks, never from a listed card.
+            selectedSource = importMode == .regularVideo ? nil : mountedSources.first
             clearSourceDerivedState(for: selectedSource)
         }
 
@@ -459,6 +473,7 @@ final class TransferViewModel: ObservableObject {
 
         availableUpdate = manifest
         updateStatusMessage = "Update available: \(manifest.displayName)"
+        guard !deferUpdateWhileDownloading() else { return }
         presentUpdatePrompt(for: manifest)
     }
 
@@ -509,20 +524,26 @@ final class TransferViewModel: ObservableObject {
         installUpdate(availableUpdate)
     }
 
+    private func deferUpdateWhileDownloading() -> Bool {
+        guard Self.isAnyDownloadRunning else { return false }
+        updateStatusMessage = "Update waiting: a footage download is running. Install it when the download finishes."
+        return true
+    }
+
     private func installUpdate(_ manifest: AppUpdateManifest) {
-        guard !isCheckingForUpdates else { return }
+        guard !isCheckingForUpdates, !deferUpdateWhileDownloading() else { return }
         isCheckingForUpdates = true
         updateStatusMessage = "Downloading \(manifest.displayName)..."
 
         Task { [weak self, updateService] in
             do {
                 let stagedAppURL = try await updateService.downloadAndStageUpdate(manifest)
-                let installMode = try await MainActor.run {
-                    try updateService.installStagedUpdate(stagedAppURL)
-                }
-                await MainActor.run {
+                try await MainActor.run {
                     self?.isCheckingForUpdates = false
-                    switch installMode {
+                    // A download may have started while the update was being fetched. Checking,
+                    // installing and quitting happen in one step so none can start in between.
+                    guard self?.deferUpdateWhileDownloading() != true else { return }
+                    switch try updateService.installStagedUpdate(stagedAppURL) {
                     case .installAndRelaunch:
                         self?.updateStatusMessage = "Installing update and relaunching..."
                         NSApplication.shared.terminate(nil)
@@ -629,7 +650,7 @@ final class TransferViewModel: ObservableObject {
     }
 
     func setImportMode(_ mode: ImportMode) {
-        guard importMode != mode else { return }
+        guard importMode != mode, !refuseWhileDownloading() else { return }
         importMode = mode
         selectedSource = nil
         clearSourceDerivedState(for: nil)
@@ -639,6 +660,7 @@ final class TransferViewModel: ObservableObject {
     }
 
     func chooseSourceFolder() {
+        guard !refuseWhileDownloading() else { return }
         let panel = NSOpenPanel()
         panel.title = importMode.sourcePickerTitle
         panel.canChooseDirectories = true
@@ -662,6 +684,7 @@ final class TransferViewModel: ObservableObject {
     }
 
     func selectSource(_ source: MountedSource, scanImmediately: Bool = true) {
+        guard !refuseWhileDownloading() else { return }
         selectedSource = source
         clearSourceDerivedState(for: source)
         statusMessage = "Selected \(source.name)"
@@ -735,6 +758,7 @@ final class TransferViewModel: ObservableObject {
     }
 
     func hideSourceVolume(_ source: MountedSource) {
+        guard !refuseWhileDownloading() else { return }
         let volumePath = sourceVolumeURL(for: source.url).standardizedFileURL.path
         hiddenSourceVolumePaths.insert(volumePath)
         persistHiddenSourceVolumes()
@@ -835,6 +859,7 @@ final class TransferViewModel: ObservableObject {
     }
 
     func chooseDestinationFolder() {
+        guard !refuseWhileDownloading() else { return }
         let panel = NSOpenPanel()
         panel.title = "Choose download folder"
         panel.canChooseDirectories = true
@@ -851,6 +876,7 @@ final class TransferViewModel: ObservableObject {
     }
 
     func scanSelectedSource() {
+        guard !refuseWhileDownloading() else { return }
         guard let selectedSource else {
             statusMessage = "Choose a source first"
             return
@@ -921,10 +947,14 @@ final class TransferViewModel: ObservableObject {
                     categoryCounts: Dictionary(grouping: self.eligibleClips, by: \.outputCategory)
                         .mapValues(\.count),
                     modeCounts: Dictionary(grouping: footageClips, by: \.displayMode)
-                        .mapValues(\.count)
+                        .mapValues(\.count),
+                    gaps: scanResult.gaps
                 )
                 self.statusMessage = "Scanned \(selectedSource.url.path). Found \(self.eligibleClips.count) downloadable items"
                 self.rebuildPlan()
+                if !scanResult.gaps.isEmpty {
+                    self.presentIncompleteScanAlert(scanResult.gaps, sourceName: selectedSource.name)
+                }
                 self.startCardHealthCheck(
                     clips: self.clips,
                     source: selectedSource,
@@ -939,6 +969,16 @@ final class TransferViewModel: ObservableObject {
                 self.isScanning = false
             }
         }
+    }
+
+    private func presentIncompleteScanAlert(_ gaps: ScanGaps, sourceName: String) {
+        statusMessage = "Scan incomplete. \(gaps.summary)"
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Some of \(sourceName) Could Not Be Read"
+        alert.informativeText = "\(gaps.summary)\n\nFootage there is not in the list and will not be downloaded. Do not erase or format this card until you have checked it."
+        alert.addButton(withTitle: "OK")
+        alert.runModal()
     }
 
     private func startCardHealthCheck(
@@ -962,7 +1002,7 @@ final class TransferViewModel: ObservableObject {
             if report.hasWarnings {
                 self.statusMessage = "Card health warning: \(report.issues.count) issue\(report.issues.count == 1 ? "" : "s") found"
                 self.presentCardHealthAlert(report, sourceName: source.name)
-            } else {
+            } else if self.scanSummary.gaps.isEmpty {
                 self.statusMessage = "Scanned \(source.url.path). No obvious card health issues found"
             }
         }
@@ -1027,7 +1067,8 @@ final class TransferViewModel: ObservableObject {
             categoryCounts: Dictionary(grouping: eligibleClips, by: \.outputCategory)
                 .mapValues(\.count),
             modeCounts: Dictionary(grouping: footageClips, by: \.displayMode)
-                .mapValues(\.count)
+                .mapValues(\.count),
+            gaps: scanResult.gaps
         )
     }
 
@@ -1143,11 +1184,17 @@ final class TransferViewModel: ObservableObject {
             filters: filters,
             namingOptions: outputNamingOptions
         )
+        // A merged loop row has its own ID, so excluding single clips never removed it.
+        if let items = copyPlan?.items { copyPlan?.items = Self.itemsAfterExclusion(items, excluded: excludedQueueClipIDs) }
         if let itemIDs = copyPlan?.items.map(\.id) {
             selectedQueueItemIDs.formIntersection(Set(itemIDs))
         } else {
             selectedQueueItemIDs = []
         }
+    }
+
+    nonisolated static func itemsAfterExclusion(_ items: [CopyPlanItem], excluded: Set<String>) -> [CopyPlanItem] {
+        items.filter { !excluded.contains($0.id) }
     }
 
     func setVideoFilenameSuffix(_ value: String) {
@@ -1170,7 +1217,7 @@ final class TransferViewModel: ObservableObject {
         return planner.hasGoProLoopGroups(profile: selectedProfile, clips: eligibleClips)
     }
 
-    func startCopy(retryingItemIDs: Set<CopyPlanItem.ID>? = nil) {
+    func startCopy(retryingItemIDs: Set<CopyPlanItem.ID>? = nil, retryingSupportIDs: Set<SupportFileItem.ID> = []) {
         guard destinationURL != nil else {
             statusMessage = "Choose a download folder first"
             return
@@ -1180,12 +1227,18 @@ final class TransferViewModel: ObservableObject {
             return
         }
         let limitIDs = retryingItemIDs ?? selectedQueueItemIDs
-        let runPlan = copyPlan.limitedToMediaItemIDs(limitIDs)
-        guard !runPlan.items.isEmpty else {
+        var runPlan = copyPlan.limitedToMediaItemIDs(limitIDs)
+        if limitIDs.isEmpty, !retryingSupportIDs.isEmpty {
+            // Only settings files failed: retry those, not the whole queue.
+            runPlan.items = []
+            runPlan.clips = []
+            runPlan.supportItems.removeAll { !retryingSupportIDs.contains($0.id) }
+        }
+        guard !runPlan.items.isEmpty || !retryingSupportIDs.isEmpty && !runPlan.supportItems.isEmpty else {
             statusMessage = limitIDs.isEmpty ? "Nothing selected to download" : "Selected files are no longer in the queue"
             return
         }
-        guard !copyProgress.isRunning && !isCreatingMulticam else { return }
+        guard copyTask == nil, !copyProgress.isRunning, !isCreatingMulticam else { return }
         // The source stays read-only: never download into the card or folder being read.
         guard !CopyExecutor.isDestination(runPlan.destinationRoot, insideSource: runPlan.sourceRoot) else {
             statusMessage = "Choose a download folder outside the source card or folder"
@@ -1193,7 +1246,7 @@ final class TransferViewModel: ObservableObject {
         }
 
         if retryingItemIDs != nil {
-            statusMessage = "Retrying \(runPlan.items.count) failed files..."
+            statusMessage = "Retrying \(runPlan.items.count + (runPlan.items.isEmpty ? runPlan.supportItems.count : 0)) failed files..."
         } else {
             statusMessage = selectedQueueItemIDs.isEmpty ? "Downloading..." : "Downloading \(runPlan.items.count) selected files..."
         }
@@ -1206,9 +1259,10 @@ final class TransferViewModel: ObservableObject {
             }
         }
 
-        copyTask = Task { [weak self] in
+        Self.downloading[ObjectIdentifier(self)] = self
+        copyTask = Task {
+            defer { Self.downloading[ObjectIdentifier(self)] = nil }
             let result = await executor.copy(plan: runPlan)
-            guard let self else { return }
             copyResults = result.mediaItems
             supportFileResults = result.supportItems
             lastOutputDirectory = runPlan.destinationRoot
@@ -1222,7 +1276,9 @@ final class TransferViewModel: ObservableObject {
                 openOutputDirectory()
             }
             if !Task.isCancelled && ejectSourceWhenComplete {
-                let ejectMessage = await ejectCopiedSource(runPlan.sourceRoot, failedCount: result.failedCount)
+                let ejectMessage = scanSummary.gaps.isEmpty
+                    ? await ejectCopiedSource(runPlan.sourceRoot, failedCount: result.failedCount)
+                    : "Auto-eject skipped because part of the source could not be read"
                 if !ejectMessage.isEmpty {
                     finalMessage = "\(baseMessage). \(ejectMessage)"
                 }
@@ -1238,8 +1294,9 @@ final class TransferViewModel: ObservableObject {
 
     func retryFailedItems() {
         let failedIDs = Set(copyResults.filter { $0.status == .failed }.map(\.id))
-        guard !failedIDs.isEmpty else { return }
-        startCopy(retryingItemIDs: failedIDs)
+        let failedSupportIDs = Set(supportFileResults.filter { $0.status == .failed }.map(\.id))
+        guard !failedIDs.isEmpty || !failedSupportIDs.isEmpty else { return }
+        startCopy(retryingItemIDs: failedIDs, retryingSupportIDs: failedSupportIDs)
     }
 
     var recognizesFourChannelFootage: Bool {
@@ -1330,6 +1387,16 @@ final class TransferViewModel: ObservableObject {
         guard copyProgress.isRunning else { return }
         statusMessage = "Stopping download..."
         copyTask?.cancel()
+    }
+
+    /// Stops every running download and waits briefly for temporary files to be removed. A
+    /// card that no longer answers must not block quitting: unfinished files stay hidden.
+    static func stopAllDownloads(timeout: TimeInterval = 10) async {
+        for model in downloading.values { model.copyTask?.cancel() }
+        let deadline = Date().addingTimeInterval(timeout)
+        while isAnyDownloadRunning, Date() < deadline {
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
     }
 
     func removeSelectedQueueItems() {

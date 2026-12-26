@@ -120,7 +120,7 @@ def derive(key, record):
         if not isinstance(item, dict):
             continue
         pattern = item.get("redactedPattern")
-        if isinstance(pattern, str) and re.fullmatch(r"YYYY_MMDD_HHMMSS_SEQUENCE_(?:PF|PR|PI|PT|F|R|I|T)\.(?:MP4|MOV|JPG|JPEG)", pattern):
+        if isinstance(pattern, str) and re.fullmatch(r"YYYY_MMDD_HHMMSS_SEQUENCE(?:PF|PR|PI|PT|F|R|I|T)\.(?:MP4|MOV|JPG|JPEG)", pattern):
             patterns.append({"redactedPattern": pattern, "sampledCount": measurement(item.get("sampledCount"))})
     flags = []
     if not names:

@@ -14,7 +14,8 @@ struct CopyExecutor: Sendable {
 
     var progressHandler: @MainActor (CopyProgress) -> Void
     // Test seam for deterministic verification/copy overlap and injected corruption.
-    var verificationHook: (@Sendable (URL) throws -> Void)? = nil
+    // Receives the temporary file being verified and the final name it will get.
+    var verificationHook: (@Sendable (_ written: URL, _ final: URL) throws -> Void)? = nil
     // Test seams: monotonic cadence and an I/O gate receiving bytes already written.
     var progressClock: @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
     var beforeChunkHook: (@Sendable (Int64) throws -> Void)? = nil
@@ -44,6 +45,13 @@ struct CopyExecutor: Sendable {
             updatedAt: startDate
         )
         await update(progress, delivery: delivery)
+
+        let destinationFolders = Set((plan.items.map(\.destinationURL) + plan.supportItems.map(\.destinationURL))
+            .map { $0.deletingLastPathComponent() })
+        for folder in destinationFolders
+        where (try? Self.requireContainedDestination(directory: folder, destinationRoot: plan.destinationRoot)) != nil {
+            Self.removeAbandonedPartials(in: folder)
+        }
 
         var results: [CopyPlanItem] = []
         var supportResults: [SupportFileItem] = []
@@ -280,11 +288,14 @@ struct CopyExecutor: Sendable {
         defer { try? input.close() }
         // O_EXCL: this call owns the file it removes on failure and can never
         // truncate, replace or delete an entry that appeared after the check above.
-        let output = try Self.createExclusiveFileForWriting(destination)
+        // The clip gets its real name only after verification, so quitting, a crash or
+        // power loss can never leave a cut-off file that looks like a finished download.
+        let partial = Self.partialURL(in: destinationDirectory, pathExtension: destination.pathExtension)
+        let output = try Self.createExclusiveFileForWriting(partial)
         var didFinishWriting = false
         defer {
             if !didFinishWriting {
-                try? fileManager.removeItem(at: destination)
+                try? fileManager.removeItem(at: partial)
             }
         }
         var outputIsClosed = false
@@ -335,9 +346,10 @@ struct CopyExecutor: Sendable {
         let sourceDigest = Array(sourceHasher.finalize())
         return Task.detached {
             do {
-                try Self.verifyCopiedFile(destination, expectedSize: expectedSize, sourceDigest: sourceDigest, modificationDate: modificationDate, hook: verificationHook)
+                try Self.verifyCopiedFile(partial, expectedSize: expectedSize, sourceDigest: sourceDigest, modificationDate: modificationDate, hook: { try verificationHook?($0, destination) })
+                try Self.publishWithoutOverwriting(partial, as: destination)
             } catch {
-                try? FileManager.default.removeItem(at: destination)
+                try? FileManager.default.removeItem(at: partial)
                 throw error
             }
         }
@@ -407,17 +419,52 @@ struct CopyExecutor: Sendable {
         return FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
     }
 
-    /// Creates the destination only if no entry of any kind has that name.
-    /// Give a finished temporary file its final name. link(2) fails with EEXIST instead of
-    /// replacing whatever appeared at the final name meanwhile.
+    static func partialURL(in directory: URL, pathExtension: String) -> URL {
+        let name = ".partial-\(UUID().uuidString)"
+        return directory.appendingPathComponent(pathExtension.isEmpty ? name : "\(name).\(pathExtension)")
+    }
+
+    /// Clears temporary files an earlier run left behind when it was killed. Only regular
+    /// files with this app's exact temporary name that nothing has written to for a day.
+    static func removeAbandonedPartials(in directory: URL, olderThan age: TimeInterval = 86_400) {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
+        for name in names where name.hasPrefix(".partial-") {
+            let identifier = name.dropFirst(".partial-".count).prefix(36)
+            let rest = name.dropFirst(".partial-".count + identifier.count)
+            guard UUID(uuidString: String(identifier)) != nil, rest.isEmpty || rest.hasPrefix(".") else { continue }
+            let path = directory.appendingPathComponent(name).path
+            var info = stat()
+            guard lstat(path, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else { continue }
+            // Status-change time: copying sets the modification date back to the recording time.
+            if Date().timeIntervalSince1970 - TimeInterval(info.st_ctimespec.tv_sec) > age { unlink(path) }
+        }
+    }
+
+    /// Give a finished temporary file its final name without replacing whatever appeared
+    /// there meanwhile. link(2) does this in one step but exFAT and some network shares
+    /// have no hard links, so fall back to an exclusive rename, then to reserving the name.
     static func publishWithoutOverwriting(_ temporaryURL: URL, as finalURL: URL) throws {
-        guard link(temporaryURL.path, finalURL.path) == 0 else {
+        if link(temporaryURL.path, finalURL.path) == 0 {
+            unlink(temporaryURL.path)
+            return
+        }
+        if errno == EEXIST { throw CopyError.destinationConflict }
+        if renamex_np(temporaryURL.path, finalURL.path, UInt32(RENAME_EXCL)) == 0 { return }
+        if errno == EEXIST { throw CopyError.destinationConflict }
+        try publishByReservingName(temporaryURL, as: finalURL)
+    }
+
+    /// O_EXCL claims the name with an empty file this call owns; rename(2) then replaces it.
+    static func publishByReservingName(_ temporaryURL: URL, as finalURL: URL) throws {
+        try createExclusiveFileForWriting(finalURL).close()
+        guard rename(temporaryURL.path, finalURL.path) == 0 else {
             let code = errno
-            if code == EEXIST { throw CopyError.destinationConflict }
+            unlink(finalURL.path)
             throw NSError(domain: NSPOSIXErrorDomain, code: Int(code))
         }
-        unlink(temporaryURL.path)
     }
+
+    /// Creates the file only if no entry of any kind has that name.
 
     static func createExclusiveFileForWriting(_ url: URL) throws -> FileHandle {
         let descriptor = open(url.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o644)
@@ -472,7 +519,7 @@ struct CopyExecutor: Sendable {
         }
         // Export to a hidden temporary name and publish it only when complete, so an
         // interrupted export can never sit under the final name looking like a finished file.
-        let partialURL = destinationDirectory.appendingPathComponent(".partial-\(UUID().uuidString).mp4")
+        let partialURL = Self.partialURL(in: destinationDirectory, pathExtension: "mp4")
         defer { try? fileManager.removeItem(at: partialURL) }
 
         let composition = AVMutableComposition()

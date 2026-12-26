@@ -842,6 +842,7 @@ struct ScanSummary: Hashable, Sendable {
     var samplePaths: [String] = []
     var categoryCounts: [String: Int] = [:]
     var modeCounts: [String: Int] = [:]
+    var gaps = ScanGaps()
 
     var hasScan: Bool {
         !sourcePath.isEmpty && scannedFiles > 0

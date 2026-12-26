@@ -107,6 +107,7 @@ struct ContentView: View {
                     get: { viewModel.importMode },
                     set: { viewModel.setImportMode($0) }
                 ))
+                .disabled(viewModel.copyProgress.isRunning)
             }
             .padding(.horizontal)
 
@@ -171,7 +172,7 @@ struct ContentView: View {
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.bordered)
-                .disabled(viewModel.selectedSource == nil || viewModel.isScanning)
+                .disabled(viewModel.selectedSource == nil || viewModel.isScanning || viewModel.copyProgress.isRunning)
 
                 if !viewModel.hiddenSourceVolumeNames.isEmpty {
                     Menu("Hidden storage volumes") {
@@ -295,11 +296,20 @@ struct ContentView: View {
                     Label("Change…", systemImage: "folder")
                 }
                 .accessibilityLabel("Change source")
+                .disabled(viewModel.copyProgress.isRunning)
             }
 
             Text("Original files stay on the source. The app only reads from it.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
+
+            if !viewModel.scanSummary.gaps.isEmpty {
+                Label("Scan incomplete. \(viewModel.scanSummary.gaps.summary) Check this card before erasing it.",
+                      systemImage: "exclamationmark.triangle.fill")
+                    .font(.callout)
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
 
             if viewModel.scanSummary.hasScan {
                 Text(cameraDetectionTitle)
@@ -796,6 +806,7 @@ struct ContentView: View {
                             Label("Change…", systemImage: "folder")
                         }
                         .accessibilityLabel("Change download folder")
+                        .disabled(viewModel.copyProgress.isRunning)
                     }
                 }
 
@@ -1035,6 +1046,12 @@ struct ContentView: View {
                             .foregroundStyle(.secondary)
                     }
 
+                    if let total = viewModel.copyPlan?.items.count, total > Self.reviewRowLimit {
+                        Label("Showing \(Self.reviewRowLimit) of \(total) files. Select All covers only the files shown. To download everything, leave nothing selected.", systemImage: "info.circle")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+
                     reviewTable
                         .frame(minHeight: 220)
                 }
@@ -1043,10 +1060,12 @@ struct ContentView: View {
         }
     }
 
+    private static let reviewRowLimit = 250
+
     @ViewBuilder
     private var reviewTable: some View {
         let allItems = viewModel.copyPlan?.items ?? []
-        let items = Array(allItems.sorted(using: reviewSortOrder).prefix(250))
+        let items = Array(allItems.sorted(using: reviewSortOrder).prefix(Self.reviewRowLimit))
         let shouldShowCreatedColumn = allItems.contains { $0.displayCreatedAt != nil }
         if viewModel.shouldShowChannelFilter && shouldShowCreatedColumn {
             Table(items, selection: $viewModel.selectedQueueItemIDs, sortOrder: $reviewSortOrder) {
@@ -1460,7 +1479,8 @@ struct FeedbackSheet: View {
             }
 
             Picker("Type", selection: $kind) {
-                ForEach(FeedbackKind.allCases, id: \.self) { kind in
+                // Card Learning needs a reviewed scan and has its own window.
+                ForEach(FeedbackKind.allCases.filter { $0 != .training }, id: \.self) { kind in
                     Text(kind.displayName).tag(kind)
                 }
             }

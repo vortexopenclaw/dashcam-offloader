@@ -21,8 +21,8 @@ git fetch origin main
 git worktree add --detach "$WORKTREE_DIR" "$REMOTE_REF" >/dev/null
 "$WORKTREE_DIR/scripts/build-macos-app.sh" "$CONFIGURATION"
 
-rm -rf "$OUTPUT_DIR"
 mkdir -p "$OUTPUT_DIR"
+rm -rf "$OUTPUT_DIR/$APP_NAME.app"
 cp -R "$WORKTREE_DIR/build/$APP_NAME.app" "$OUTPUT_DIR/"
 
 echo "$OUTPUT_DIR/$APP_NAME.app"

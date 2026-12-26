@@ -87,18 +87,18 @@ struct GenericCardDiscovery: Codable, Hashable, Sendable {
 
     /// Inventory is descriptor-relative; tests may inject a bounded candidate list.
     /// Each absolute ancestor and relative component is opened no-follow.
-    static func read(source: URL, files: [URL]? = nil, cancelled: () -> Bool = { Task.isCancelled }, afterRead: (() -> Void)? = nil) -> Self {
+    static func read(source: URL, files: [URL]? = nil, entryLimit: Int = CardScanner.maxEnumeratedEntries, cancelled: () -> Bool = { Task.isCancelled }, afterRead: (() -> Void)? = nil) -> Self {
         var result = Self()
         let root = source.standardizedFileURL.path
-        let inventory = files ?? result.inventory(source: source, cancelled: cancelled)
-        let candidates = inventory.compactMap { file -> String? in
+        let inventory = files ?? result.inventory(source: source, entryLimit: entryLimit, cancelled: cancelled)
+        let relativePaths = inventory.compactMap { file -> String? in
             let path = file.standardizedFileURL.path
             guard path.hasPrefix(root + "/") else { return nil }
             return String(path.dropFirst(root.count + 1))
-        }.sorted {
-            let left = inspectionPriority($0), right = inspectionPriority($1)
-            return left == right ? $0 < $1 : left < right
         }
+        // Stable priority groups, computed once per path rather than in every comparison.
+        let byPriority = Dictionary(grouping: relativePaths, by: inspectionPriority)
+        let candidates = byPriority.keys.sorted().flatMap { byPriority[$0, default: []].sorted() }
         result.coverage.inventoriedCandidates = candidates.count
         var models = Set<String>()
         for (index, relative) in candidates.enumerated() {
@@ -164,11 +164,12 @@ struct GenericCardDiscovery: Codable, Hashable, Sendable {
     }
     /// Descriptor-relative inventory includes hidden and unfamiliar support files.
     /// Symlinks are inventoried as unreadable candidates, never traversed.
-    private mutating func inventory(source: URL, cancelled: () -> Bool) -> [URL] {
+    private mutating func inventory(source: URL, entryLimit: Int, cancelled: () -> Bool) -> [URL] {
         let fd = Self.openFile(root: URL(fileURLWithPath: "/"), relative: String(source.standardizedFileURL.path.dropFirst()))
         guard fd >= 0 else { reason("read_error"); return [] }
         defer { close(fd) }
         var files: [URL] = []
+        var remaining = entryLimit
         func visit(_ directory: Int32, _ relative: String, _ depth: Int) {
             guard depth <= 64, !cancelled() else { reason("file_limit"); return }
             guard let stream = fdopendir(dup(directory)) else { reason("read_error"); return }
@@ -180,7 +181,11 @@ struct GenericCardDiscovery: Codable, Hashable, Sendable {
                 let name = withUnsafePointer(to: entry.pointee.d_name) {
                     $0.withMemoryRebound(to: CChar.self, capacity: Int(entry.pointee.d_namlen) + 1) { String(cString: $0) }
                 }
-                if name != "." && name != ".." { names.append(name) }
+                if name != "." && name != ".." {
+                    guard remaining > 0 else { reason("file_limit"); break }
+                    remaining -= 1
+                    names.append(name)
+                }
                 errno = 0
             }
             if errno != 0 { reason("read_error") }
@@ -225,7 +230,8 @@ struct GenericCardDiscovery: Codable, Hashable, Sendable {
         if bytes.starts(with: [0xef, 0xbb, 0xbf]) { payload = data.dropFirst(3) }
         else if bytes.starts(with: [0xff, 0xfe]) { encoding = .utf16LittleEndian; source.encoding = "utf16le"; payload = data.dropFirst(2) }
         else if bytes.starts(with: [0xfe, 0xff]) { encoding = .utf16BigEndian; source.encoding = "utf16be"; payload = data.dropFirst(2) }
-        guard let text = String(data: payload, encoding: encoding), !text.contains("\0") else {
+        // CRLF is one Character in Swift; normalise it so recorded line numbers stay right.
+        guard let text = String(data: payload, encoding: encoding)?.replacingOccurrences(of: "\r\n", with: "\n"), !text.contains("\0") else {
             source.encoding = "binary"; source.format = "binary"; reason("invalid_encoding"); reason("unsupported_format"); return []
         }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)

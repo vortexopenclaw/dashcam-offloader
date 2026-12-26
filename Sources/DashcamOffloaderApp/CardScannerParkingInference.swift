@@ -361,7 +361,11 @@ extension CardScanner {
         let normalMoments = wolfboxGroupedRecordingMoments(normalClips)
         let timelapseMoments = wolfboxTimelapseMoments(in: normalMoments)
         guard !timelapseMoments.isEmpty,
-              let firstTimelapseTimestamp = timelapseMoments.map(\.timestamp).min() else {
+              let firstTimelapseTimestamp = timelapseMoments.map(\.timestamp).min(),
+              let lastTimelapseTimestamp = timelapseMoments.map(\.timestamp).max(),
+              let timelapseInterval = median(zip(timelapseMoments, timelapseMoments.dropFirst()).map { lhs, rhs in
+                  rhs.timestamp.timeIntervalSince(lhs.timestamp)
+              }) else {
             return ([:], [])
         }
 
@@ -379,8 +383,14 @@ extension CardScanner {
         let emergencyMoments = wolfboxGroupedRecordingMoments(emergencyClips)
         let parkingContextLeadTime: TimeInterval = 4 * 60
         let parkingContextStart = firstTimelapseTimestamp.addingTimeInterval(-parkingContextLeadTime)
+        // The last time-lapse file covers one more interval; a later normal clip means driving resumed.
+        let nextNormalTimestamp = normalMoments.map(\.timestamp).filter { $0 > lastTimelapseTimestamp }.min()
+        let parkingContextEnd = min(
+            lastTimelapseTimestamp.addingTimeInterval(timelapseInterval),
+            nextNormalTimestamp ?? .distantFuture
+        )
         let parkingEmergencyPaths = Set(emergencyMoments.filter { moment in
-            moment.timestamp >= parkingContextStart
+            moment.timestamp >= parkingContextStart && moment.timestamp < parkingContextEnd
         }.flatMap(\.relativePaths))
 
         for relativePath in parkingEmergencyPaths {
@@ -446,6 +456,10 @@ extension CardScanner {
         return moments
     }
 
+    /// Loop recording can be set to 5 minutes, so driving clips can start about 300 s apart.
+    /// Time-lapse files start further apart; the reviewed G900 Pro card used 30 minutes.
+    static let wolfboxMinimumTimelapseInterval: TimeInterval = 330
+
     func wolfboxTimelapseMoments(in moments: [ContextRecordingMoment]) -> [ContextRecordingMoment] {
         guard moments.count >= 3 else { return [] }
 
@@ -458,7 +472,7 @@ extension CardScanner {
             }
 
             let interval = moment.timestamp.timeIntervalSince(previous.timestamp)
-            if interval >= 300, interval <= 7_200 {
+            if interval >= Self.wolfboxMinimumTimelapseInterval, interval <= 7_200 {
                 currentRun.append(moment)
             } else {
                 if currentRun.count > bestRun.count {
@@ -480,7 +494,7 @@ extension CardScanner {
             abs(interval - medianInterval) <= max(60, medianInterval * 0.20)
         }.count
         let consistency = intervals.isEmpty ? 0 : Double(consistentIntervalCount) / Double(intervals.count)
-        guard medianInterval >= 300, medianInterval <= 7_200, consistency >= 0.65 else {
+        guard medianInterval >= Self.wolfboxMinimumTimelapseInterval, medianInterval <= 7_200, consistency >= 0.65 else {
             return []
         }
 

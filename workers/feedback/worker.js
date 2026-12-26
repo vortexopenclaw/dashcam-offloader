@@ -929,43 +929,21 @@ function isSafeSettingPair(key, value) {
   return !isSensitiveSettingPair(key, value) && isUsefulSettingKey(key);
 }
 
+// Exact keys only, mirroring the native discovery vocabulary (discovery.js groups).
+// Substring matching let identifiers through: "ev" matched "device_id".
+const USEFUL_SETTING_KEYS = new Set([
+  "manufacturer", "make", "vendor", "brand",
+  "model", "model_name", "camera_model", "device_model", "product_model", "dev_model",
+  "rear_model", "inside_model", "front_model", "rc_model",
+  "firmware", "firmware_version", "fw_version", "fw", "soft_version", "software_version",
+  "rear_version", "inside_version", "micom_version",
+  "build", "build_version", "version", "hardware_version",
+  "resolution", "width", "height", "fps", "frame_rate", "bitrate", "quality", "hdr",
+  "parking_mode", "time_lapse", "codec",
+]);
+
 function isUsefulSettingKey(key) {
-  const normalized = stringValue(key).toLowerCase();
-  const usefulFragments = [
-    "model",
-    "firmware",
-    "version",
-    "fw",
-    "camera",
-    "resolution",
-    "quality",
-    "bitrate",
-    "bit rate",
-    "parking",
-    "motion",
-    "impact",
-    "timelapse",
-    "time lapse",
-    "low bitrate",
-    "fps",
-    "frame",
-    "codec",
-    "encoding",
-    "hdr",
-    "wdr",
-    "loop",
-    "audio",
-    "microphone",
-    "gps",
-    "speed",
-    "timezone",
-    "time zone",
-    "frequency",
-    "exposure",
-    "ev",
-    "channel",
-  ];
-  return usefulFragments.some((fragment) => normalized.includes(fragment));
+  return USEFUL_SETTING_KEYS.has(stringValue(key).toLowerCase().replace(/[- ]/g, "_"));
 }
 
 function isSensitiveSettingPair(key, value) {

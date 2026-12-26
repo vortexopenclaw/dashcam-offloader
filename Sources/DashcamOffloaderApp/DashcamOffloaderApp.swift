@@ -1,8 +1,28 @@
 import AppKit
 import SwiftUI
 
+@MainActor
+final class QuitGuard: NSObject, NSApplicationDelegate {
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard TransferViewModel.isAnyDownloadRunning else { return .terminateNow }
+        let alert = NSAlert()
+        alert.messageText = "A Download Is Still Running"
+        alert.informativeText = "Quitting now stops it. Files already finished are kept, and the originals stay on the card. You can download the rest later."
+        alert.addButton(withTitle: "Keep Downloading")
+        alert.addButton(withTitle: "Stop and Quit")
+        guard alert.runModal() == .alertSecondButtonReturn else { return .terminateCancel }
+        Task {
+            await TransferViewModel.stopAllDownloads()
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
+}
+
 @main
 struct DashcamOffloaderApp: App {
+    @NSApplicationDelegateAdaptor(QuitGuard.self) private var quitGuard
+
     init() {
         CrashReporting.start()
         CrashReporting.runTestTriggerIfRequested()

@@ -79,6 +79,28 @@ test("sanitizeScan strips unsafe setting values and keeps safe ones", () => {
   assert.deepEqual(scan.filenameSamples, []);
 });
 
+test("sanitizeScan keeps only exact setting keys", () => {
+  const scan = sanitizeScan({
+    settingSnapshots: [{
+      relativePath: "",
+      keys: ["device_id", "resolution"],
+      safeValues: {
+        device_id: "A1B2C3D4",
+        "device-id": "A1B2C3D4",
+        DeviceSN: "A1B2C3D4",
+        DeviceName: "Jane's camera",
+        camera_owner: "Jane",
+        "Parking Mode": "motion",
+        fw_version: "1.2.3",
+        resolution: "3840x2160",
+      },
+    }],
+  });
+  const snapshot = scan.settingSnapshots[0];
+  assert.deepEqual(Object.keys(snapshot.safeValues).sort(), ["Parking Mode", "fw_version", "resolution"]);
+  assert.deepEqual(snapshot.keys, ["resolution"]);
+});
+
 test("sanitizeScan drops private paths, filenames, timestamps, evidence, and diagnostics", () => {
   const scan = sanitizeScan({
     volumeName: "Personal NAS",

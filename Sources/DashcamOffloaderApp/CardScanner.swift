@@ -2,7 +2,7 @@
 import Foundation
 
 struct CardScanner {
-    let fileManager = FileManager.default
+    var fileManager = FileManager.default
 
     func scan(
         sourceURL requestedSourceURL: URL,
@@ -14,7 +14,8 @@ struct CardScanner {
             profiles: profiles,
             allowNestedCardRootDiscovery: allowNestedCardRootDiscovery
         )
-        let allFiles = try enumerateFiles(sourceURL: sourceURL)
+        var gaps = ScanGaps()
+        let allFiles = enumerateFiles(sourceURL: sourceURL, gaps: &gaps)
         let observedChannelRoles = observedChannelRoles(from: allFiles, sourceURL: sourceURL)
         let safeModelMetadataInfos = safeKnownModelMetadataInfos(
             sourceURL: sourceURL,
@@ -163,6 +164,7 @@ struct CardScanner {
             clips: clips,
             diagnostics: diagnostics
         )
+        result.gaps = gaps
         result.discovery = GenericCardDiscovery.read(source: sourceURL)
         result.componentMetadata = DDPAIComponentMetadata.read(source: sourceURL)
         applyStructuredLogIdentity(&result, profiles: profiles)
@@ -955,7 +957,13 @@ struct CardScanner {
             )
             result.selectedProfile = DashcamProfile.genericNewDashcam
             result.clips = parkingPatternResult.clips
-            result.identifiedCamera = nil
+            // Exact card metadata outranks the rejected sibling profile, as in scan().
+            result.identifiedCamera = safeModelMetadataInfo == nil ? nil : identifyCamera(
+                from: updatedCandidates,
+                selectedProfile: result.selectedProfile,
+                sourceURL: scanSourceURL,
+                safeModelMetadataInfo: safeModelMetadataInfo
+            )
             result.diagnostics.append(ScanDiagnosticEntry(
                 stage: "profile_selection_guard",
                 profileID: newTop.profile.id,
@@ -995,6 +1003,7 @@ struct CardScanner {
               let spec = profile.osdSpec, spec.containsModelName else { return false }
         let frontVideos = result.allFiles.filter {
             ["mp4", "mov"].contains($0.pathExtension.lowercased()) &&
+                !$0.lastPathComponent.hasPrefix("._") &&
                 $0.relativePath(from: sourceURL).lowercased().split(separator: "/").dropLast().joined(separator: "/") == "dcim/200video/front"
         }.sorted { $0.path < $1.path }
         guard !frontVideos.isEmpty else { return false }
@@ -1253,7 +1262,9 @@ struct CardScanner {
     /// VIOFO front clips end in a channel suffix (e.g. `..._F.MP4`). Falls
     /// back to early videos if no channel-suffixed clip is found.
     private func sampleVideos(for spec: OSDSpec, allFiles: [URL]) -> [URL] {
-        let videos = allFiles.filter { ["mp4", "mov"].contains($0.pathExtension.lowercased()) }
+        let videos = allFiles.filter {
+            ["mp4", "mov"].contains($0.pathExtension.lowercased()) && !$0.lastPathComponent.hasPrefix("._")
+        }
         guard !videos.isEmpty else { return [] }
 
         var matches: [URL] = []
@@ -1893,7 +1904,12 @@ struct CardScanner {
             }
         }
 
-        let goProVideos = clips.filter { $0.isVideo && infoByPath[$0.relativePath] != nil }
+        // GX01nnnn is chapter 01 of recording nnnn, so adjacent numbers are separate recordings.
+        // Loop chunks carry a letter token instead, such as GXAB9555.
+        let goProVideos = clips.filter { clip in
+            guard clip.isVideo, let info = infoByPath[clip.relativePath] else { return false }
+            return Int(info.chapterToken) == nil
+        }
         let loopBuckets = Dictionary(grouping: goProVideos) { clip in
             let info = infoByPath[clip.relativePath]
             return [
@@ -2487,6 +2503,30 @@ struct ScanResult {
     var diagnostics: [ScanDiagnosticEntry]
     var discovery: GenericCardDiscovery? = nil
     var componentMetadata = DDPAIComponentMetadata()
+    var gaps = ScanGaps()
+}
+
+/// Parts of a source the scan could not cover.
+struct ScanGaps: Hashable, Sendable {
+    var unreadablePaths: [String] = []
+    var reachedEntryLimit = false
+
+    var isEmpty: Bool { unreadablePaths.isEmpty && !reachedEntryLimit }
+
+    var summary: String {
+        var parts: [String] = []
+        if !unreadablePaths.isEmpty {
+            let shown = unreadablePaths.prefix(3).joined(separator: ", ")
+            let more = unreadablePaths.count > 3 ? ", and \(unreadablePaths.count - 3) more" : ""
+            parts.append("Could not read \(shown)\(more).")
+        }
+        if reachedEntryLimit { parts.append("The source has too many files to list completely.") }
+        return parts.joined(separator: " ")
+    }
+}
+
+final class UnreadablePaths {
+    var paths: [String] = []
 }
 
 extension URL {

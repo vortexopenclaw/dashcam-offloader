@@ -70,7 +70,7 @@ When GoPro looping chunks share the same `DCIM/*GOPRO` folder, four-character pr
 
 The combined item preserves the source list internally and uses a lossless/passthrough MP4 export during copy so the final file is one continuous loop instead of several one-minute chunks.
 
-Do not group normal GoPro chapter files only because they are adjacent. Loop grouping should require a loop-like run: same prefix, adjacent sequence, compatible durations, and matching GoPro media folder.
+Do not group normal GoPro chapter files only because they are adjacent. A numeric chapter token (`GX010301`, `GX010302`) marks separate recordings; only letter tokens such as `GXAB` can be loop chunks. Loop grouping should require a loop-like run: same prefix, adjacent sequence, compatible durations, and matching GoPro media folder.
 
 ## UI Behavior
 

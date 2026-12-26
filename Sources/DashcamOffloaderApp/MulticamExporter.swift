@@ -192,7 +192,8 @@ enum MulticamExporter {
         try Task.checkCancellation()
         let asset = AVURLAsset(url: input.url)
         guard let track = try await asset.loadTracks(withMediaType: .video).first else {
-            throw Failure.message("No video track in \(input.url.lastPathComponent).")
+            // Quotes mark where the name ends, so crash-report scrubbing keeps the message.
+            throw Failure.message("No video track in “\(input.url.lastPathComponent)”.")
         }
         // Audio encoder padding must not extend a video past the next filename timestamp.
         let duration = try await track.load(.timeRange).duration.seconds
@@ -203,7 +204,7 @@ enum MulticamExporter {
         guard duration.isFinite, duration > 0, frameDuration.isNumeric, frameDuration.seconds > 0,
               abs(oriented.width) > 0, abs(oriented.height) > 0,
               transform == .identity else {
-            throw Failure.message("Unsupported duration, frame rate, or rotation in \(input.url.lastPathComponent).")
+            throw Failure.message("Unsupported duration, frame rate, or rotation in “\(input.url.lastPathComponent)”.")
         }
         var audioChannels = 0
         var audioRate = 0

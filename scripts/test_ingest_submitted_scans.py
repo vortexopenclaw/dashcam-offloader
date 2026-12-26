@@ -27,6 +27,16 @@ class IngestTests(unittest.TestCase):
         self.assertEqual(len(result["reviewFlags"]), 2)
         self.assertIsNone(ingest.derive("rate/abc", record))
 
+    def test_keeps_worker_filename_pattern_summaries(self):
+        # Exact shape emitted by sampledFilenamePatterns in workers/feedback/worker.js.
+        key = "feedback/2026-10-01/00000000-0000-0000-0000-000000000000.json"
+        summaries = [{"redactedPattern": "YYYY_MMDD_HHMMSS_SEQUENCEF.MP4", "sampledCount": 2},
+                     {"redactedPattern": "YYYY_MMDD_HHMMSS_SEQUENCEPR.JPG", "sampledCount": 1},
+                     {"redactedPattern": "2026_0930_121758_Jane.MP4", "sampledCount": 1}]
+        result = ingest.derive(key, {"scan": {"filenamePatternSummaries": summaries}})
+        self.assertIn(summaries[0], result["filenamePatternSummaries"])
+        self.assertEqual(result["filenamePatternSummaries"], summaries[:2])
+
     def test_pagination_dedup_and_skip_non_scan(self):
         key = "feedback/2026-09-30/62d071f9-1135-4be4-8aac-1dc00f95987e.json"
         calls = []

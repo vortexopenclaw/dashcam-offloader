@@ -103,7 +103,11 @@ enum CopyThroughputVerification {
             }
             print("VERIFY PASS: next buffer writes while a forced periodic MainActor callback is blocked")
 
-            let cancelled = Task { await CopyExecutor { _ in }.copy(plan: plan) }
+            // Wait for the cancellation first: on a busy machine the copy could otherwise start before it.
+            let cancelled = Task {
+                while !Task.isCancelled { await Task.yield() }
+                return await CopyExecutor { _ in }.copy(plan: plan)
+            }
             cancelled.cancel()
             let cancelledResult = await cancelled.value
             guard cancelledResult.mediaItems.isEmpty, !fm.fileExists(atPath: destination.path) else {

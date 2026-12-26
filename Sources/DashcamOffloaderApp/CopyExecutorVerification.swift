@@ -58,6 +58,9 @@ enum CopyExecutorVerification {
         guard await HostileCardVerification.run() else {
             return false
         }
+        guard try await FootageSafetyVerification.run() else {
+            return false
+        }
 
         return await CopyThroughputVerification.run()
     }
@@ -280,8 +283,8 @@ enum CopyExecutorVerification {
         let probe = await MainActor.run { CopyPipelineProbe(gate: gate) }
         let executor = CopyExecutor(progressHandler: { progress in
             probe.observe(progress)
-        }, verificationHook: { url in
-            guard url == firstDestination else { return }
+        }, verificationHook: { url, final in
+            guard final == firstDestination else { return }
             gate.started.signal()
             guard gate.release.wait(timeout: .now() + 5) == .success else { throw CopyError.checksumVerificationFailed }
             // Same size, different contents: destination SHA256 must reject it.
@@ -315,8 +318,8 @@ enum CopyExecutorVerification {
         let probe = await MainActor.run { CopyPipelineProbe(gate: gate, cancelOnOverlap: true) }
         let executor = CopyExecutor(progressHandler: { progress in
             probe.observe(progress)
-        }, verificationHook: { url in
-            guard url == firstDestination else { return }
+        }, verificationHook: { url, final in
+            guard final == firstDestination else { return }
             gate.started.signal()
             guard gate.release.wait(timeout: .now() + 5) == .success else { throw CancellationError() }
             // Hold verification until cancellation is observed, not just until Stop is pressed.

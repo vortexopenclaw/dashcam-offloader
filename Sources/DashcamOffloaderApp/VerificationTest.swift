@@ -582,7 +582,8 @@ enum VerificationTest {
                   SizeSumVerification.run(),
                   Z100StampVerification.run(profiles: profiles),
                   VantrueNamingVerification.run(vantruePickerModels: vantruePickerModels),
-                  VantrueIdentityVerification.run(profiles: profiles) else { return false }
+                  VantrueIdentityVerification.run(profiles: profiles),
+                  ScanRegressionVerification.run(profiles: profiles) else { return false }
             guard let s1QHDModel = KnownDashcamCatalog.models.first(where: {
                 $0.manufacturer == "Vueroid" && $0.model == "S1 QHD Infinite"
             }),

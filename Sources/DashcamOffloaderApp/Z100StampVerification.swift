@@ -20,6 +20,7 @@ enum Z100StampVerification {
                 ("NO NAME", "DDPAI Z100 Master 4K", "front", 2, true),
                 ("three", "DDPAI Z100 Master 4K", "front", 3, true),
                 ("aperture-logo", "DDPAI Z100 Master O 4K", "front", 2, true),
+                ("sidecars", "DDPAI Z100 Master 4K", "front", 2, true),
                 ("front-only", "DDPAI Z100 Master 4K", "front", 1, true),
                 ("Z100 Master", "", "front", 2, false),
                 ("pro", "DDPAI Z100 Pro 4K", "front", 2, false),
@@ -49,7 +50,7 @@ enum Z100StampVerification {
             for (url, bytes) in profileBytes {
                 guard try Data(contentsOf: url) == bytes else { return false }
             }
-            print("Z100 STAMP VERIFY PASS: 11 synthetic native-video cases; count-independent main identity, observed roles, optional rear, blank/sibling/accessory negatives; profiles unchanged")
+            print("Z100 STAMP VERIFY PASS: 12 synthetic native-video cases; count-independent main identity, observed roles, optional rear, blank/sibling/accessory negatives; profiles unchanged")
             return true
         } catch {
             print("Z100 STAMP VERIFY FAIL: \(error.localizedDescription)")
@@ -62,6 +63,12 @@ enum Z100StampVerification {
         let primary = card.appendingPathComponent("DCIM/200video/\(folder)/20300101120000.mp4")
         try fm.createDirectory(at: primary.deletingLastPathComponent(), withIntermediateDirectories: true)
         try fm.copyItem(at: video, to: primary)
+        if card.lastPathComponent == "sidecars" {
+            // macOS sidecars sort before the clip and must not use up the three probe attempts.
+            for second in 0..<3 {
+                try Data(repeating: 0, count: 4096).write(to: primary.deletingLastPathComponent().appendingPathComponent("._2030010112000\(second).mp4"))
+            }
+        }
         if folder == "front", count >= 2 {
             let inside = card.appendingPathComponent("DCIM/200video/inside/20300101120000.mp4")
             try fm.createDirectory(at: inside.deletingLastPathComponent(), withIntermediateDirectories: true)

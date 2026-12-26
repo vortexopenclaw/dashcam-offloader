@@ -51,12 +51,27 @@ extension CardScanner {
     static let maxEnumeratedEntries = 500_000
 
     func enumerateFiles(sourceURL: URL, entryLimit: Int = CardScanner.maxEnumeratedEntries) throws -> [URL] {
+        var gaps = ScanGaps()
+        return enumerateFiles(sourceURL: sourceURL, entryLimit: entryLimit, gaps: &gaps)
+    }
+
+    /// `gaps` lists what the scan could not read, so a partial list is never presented as the whole card.
+    func enumerateFiles(sourceURL: URL, entryLimit: Int = CardScanner.maxEnumeratedEntries, gaps: inout ScanGaps) -> [URL] {
+        let unreadable = UnreadablePaths()
+        defer { gaps.unreadablePaths = unreadable.paths }
         guard let enumerator = fileManager.enumerator(
             at: sourceURL,
             includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
             options: [],
-            errorHandler: { _, _ in true }
+            errorHandler: { url, _ in
+                let relativePath = url.relativePath(from: sourceURL)
+                // Root-only system folders on ordinary drives never hold camera footage.
+                let isSystemFolder = [".DocumentRevisions-V100", "lost+found"].contains(relativePath)
+                if !isSystemFolder, !shouldSkipTraversal(relativePath: relativePath) { unreadable.paths.append(relativePath) }
+                return true
+            }
         ) else {
+            unreadable.paths.append(sourceURL.lastPathComponent)
             return []
         }
 
@@ -64,7 +79,10 @@ extension CardScanner {
         var visited = 0
         for case let fileURL as URL in enumerator {
             visited += 1
-            if visited > entryLimit { break }
+            if visited > entryLimit {
+                gaps.reachedEntryLimit = true
+                break
+            }
             let relativePath = fileURL.relativePath(from: sourceURL)
             if shouldSkipTraversal(relativePath: relativePath) {
                 enumerator.skipDescendants()
@@ -170,11 +188,13 @@ extension CardScanner {
             }
         }
 
-        return hasShallowMediaFile(in: url, depth: 0, maxDepth: 5, remainingBudget: 2_000)
+        var budget = 2_000
+        return hasShallowMediaFile(in: url, depth: 0, maxDepth: 5, budget: &budget)
     }
 
-    func hasShallowMediaFile(in url: URL, depth: Int, maxDepth: Int, remainingBudget: Int) -> Bool {
-        guard depth <= maxDepth, remainingBudget > 0 else { return false }
+    /// The budget is shared by the whole tree: this runs on the main thread for every mounted volume.
+    func hasShallowMediaFile(in url: URL, depth: Int, maxDepth: Int, budget: inout Int) -> Bool {
+        guard depth <= maxDepth, budget > 0 else { return false }
         guard let items = try? fileManager.contentsOfDirectory(
             at: url,
             includingPropertiesForKeys: [.isDirectoryKey, .isRegularFileKey],
@@ -183,7 +203,6 @@ extension CardScanner {
             return false
         }
 
-        var budget = remainingBudget
         for item in items {
             guard budget > 0 else { return false }
             budget -= 1
@@ -195,7 +214,7 @@ extension CardScanner {
             if values?.isRegularFile == true, isCandidateExtension(item.pathExtension.lowercased()) {
                 return true
             }
-            if values?.isDirectory == true, hasShallowMediaFile(in: item, depth: depth + 1, maxDepth: maxDepth, remainingBudget: budget) {
+            if values?.isDirectory == true, hasShallowMediaFile(in: item, depth: depth + 1, maxDepth: maxDepth, budget: &budget) {
                 return true
             }
         }
