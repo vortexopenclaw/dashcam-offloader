@@ -48,6 +48,9 @@
     "electron": "43.8.12",
     "electron-builder": "26.15.3"
   },
+  "overrides": {
+    "tar": "^8.0.2"
+  },
   "allowScripts": {
     "electron@43.7.8": true,
     "electron-winstaller@5.4.0": true
