@@ -62,7 +62,7 @@ cat > "$CONTENTS_DIR/Info.plist" <<PLIST
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
-  <string>0.1.48</string>
+  <string>0.1.49</string>
   <key>CFBundleVersion</key>
   <string>47</string>
   <key>DashcamOffloaderBuildCommit</key>
