@@ -19,6 +19,12 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
+      - name: Check release notes describe this version
+        run: |
+          VERSION="$(grep -A1 'CFBundleShortVersionString' scripts/build-macos-app.sh | sed -n 's:.*<string>\(.*\)</string>.*:\1:p')"
+          test -n "$VERSION"
+          test "$(head -n 1 docs/releases/latest.md)" = "# Dashcam Offloader $VERSION"
+
       - name: Check repository privacy and feedback validation
         run: |
           bash scripts/privacy-audit.sh
@@ -90,7 +96,6 @@ jobs:
         id: manifest
         env:
           UPDATE_BASE_URL: ${{ vars.DASHCAM_OFFLOADER_UPDATE_BASE_URL || 'https://dashcam-offloader-updates.vortexradar.workers.dev' }}
-          VERSION: 0.1.49
           ZIP_NAME: ${{ steps.package.outputs.zip_name }}
           ZIP_SHA256: ${{ steps.package.outputs.sha256 }}
           SHORT_SHA: ${{ steps.package.outputs.short_sha }}
@@ -103,6 +108,8 @@ jobs:
             exit 1
           fi
 
+          # The packaged app is the only version source; a second copy here drifted before.
+          VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "build/Dashcam Offloader.app/Contents/Info.plist")"
           ASSET_KEY="dashcam-offloader/releases/$ZIP_NAME"
           DOWNLOAD_URL="$UPDATE_BASE_URL/dashcam-offloader/download/latest"
           RELEASE_NOTES_URL="https://github.com/${{ github.repository }}/releases/tag/latest"
