@@ -19,3 +19,17 @@ A bounded comparison of older E1 Pro driving and parking archives found shared f
 Current camera firmware is owner-reported as E1 Pro S `VT-EFI242` and E1 Pro `VT-EFH112`. This does not independently establish every existing clip's capture firmware. No firmware string was independently extracted from the initial bounded support/container-header inspection. Configuration values, GPS trails, device identifiers, and full logs are neither required for this identity correction nor included here.
 
 Short Vantrue names are used in the picker and learning prefill: E1, E1 Pro, E1 Pro S, S1, and S1 Pro. Historical Element and Sonnet names remain compatibility aliases, not additional models.
+
+## Parking modes
+
+Filename letters do not identify the parking mode: Always On Video (AOV) and Collision Detection both save `_E_A` files. The app compares each clip's playback time with how long it took to record, measured from the filename start time to the file's modified date.
+
+- **AOV:** recording takes much longer than playback. At 1 second per frame, a 30-second clip covers 15 minutes. After an impact, the same file continues at normal speed. Classified as time-lapse.
+- **Motion Detection:** `_P_A` clips up to 36 seconds. Playback is about 4-5 seconds longer than the recorded interval because clips start before the filename time.
+- **Impact or Collision Detection:** `_E_A` clips with the same few seconds of early start.
+
+If the file date was changed, or the timing fits none of these, the clip stays labeled as general parking or event footage.
+
+These rules were checked against one owner's card (329 parking clips, firmware `VT-EFK061`) and two owner-labeled AOV clips recorded at 1 second per frame. The 2-seconds-per-frame limit is calculated, not measured. Low Bitrate and Low Frame Rate modes have not been sampled.
+
+`_B_A` files in `Normal` are TurboBoot startup clips. One `_M_A` file in `Event` is treated as a manual recording.
