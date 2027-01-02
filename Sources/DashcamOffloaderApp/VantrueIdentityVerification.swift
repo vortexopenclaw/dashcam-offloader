@@ -24,7 +24,9 @@ enum VantrueIdentityVerification {
                 "Parking/20300101_120200_00003_E_A.MP4",
                 "Parking/20300101_120300_00004_T_A.MP4",
                 "Event/20300101_120400_00005_E_A.MP4",
-                "Photo/20300101_120500_00006_P_A.JPG"
+                "Photo/20300101_120500_00006_P_A.JPG",
+                "Normal/20300101_120600_00007_B_A.MP4",
+                "Event/20300101_120700_00008_M_A.MP4"
             ]
             func fixture(_ label: String, markers: [String]) throws -> URL {
                 let card = root.appendingPathComponent(label, isDirectory: true)
@@ -60,6 +62,23 @@ enum VantrueIdentityVerification {
                 try require(clips[mediaPaths[3]]?.mode == "timelapse" && clips[mediaPaths[3]]?.outputCategory == "Parking", "T timelapse classification")
                 try require(clips[mediaPaths[4]]?.mode == "event" && clips[mediaPaths[4]]?.isParkingFootage == false, "Event-folder E must not imply parking")
                 try require(clips[mediaPaths[5]]?.outputCategory == "Photos", "Photo classification")
+                if id == "vantrue-e1-pro-s" {
+                    try require(clips[mediaPaths[6]]?.mode == "normal" && clips[mediaPaths[6]]?.outputCategory == "Driving", "TurboBoot B clip classification")
+                    try require(clips[mediaPaths[7]]?.mode == "manual" && clips[mediaPaths[7]]?.isParkingFootage == false, "Manual M clip classification")
+                }
+            }
+            // Playback/elapsed pairs match owner-labeled E1 Pro S recordings.
+            for (token, playback, elapsed, expected) in [
+                ("E", 30.0, 900.5, ParkingPattern.timelapse), ("E", 25.8, 171.0, .timelapse),
+                ("E", 30.0, 1800.0, .timelapse), ("T", 30.0, 900.0, .timelapse),
+                ("P", 36.0, 31.0, .motionDetection), ("P", 10.7, 7.0, .motionDetection),
+                ("E", 30.0, 25.0, .impactDetection), ("E", 12.7, 8.5, .impactDetection),
+                ("E", 30.0, 30.2, nil), ("P", 36.0, 900.0, nil), ("T", 30.0, 25.0, nil),
+                ("E", 30.0, 3625.0, nil), ("P", 36.0, -28769.0, nil), ("N", 60.0, 900.0, nil),
+                ("E", 0.0, 900.0, nil), ("E", .nan, 900.0, nil), ("P", 3.0, -2.0, nil)
+            ] as [(String, Double, Double, ParkingPattern?)] {
+                try require(CardScanner.elementParkingPattern(filename: "20300101_120000_00001_\(token)_A.MP4", playback: playback, elapsed: elapsed) == expected,
+                            "E1 Pro S parking timing \(token) \(playback)/\(elapsed)")
             }
             for (label, markers) in [
                 ("unknown-suffix", ["E1PROSX_Settings.ini"]),

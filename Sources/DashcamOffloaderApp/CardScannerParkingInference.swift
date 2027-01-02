@@ -34,8 +34,36 @@ extension CardScanner {
             ))
         }
 
+        // E1 Pro S parking clips are short, so the size and spacing rules below
+        // mistake motion clips for low bitrate. Use each clip's own timing only.
+        let elementParkingClips = profileID == "vantrue-e1-pro-s" ? clips.filter {
+            $0.excludedReason == nil && $0.isVideo && $0.timestampSource == .filename &&
+                relativeFolderPath(for: $0.relativePath).lowercased() == "parking"
+        } : []
+        let elementParkingPaths = Set(elementParkingClips.map(\.relativePath))
+        if !elementParkingClips.isEmpty {
+            var counts: [ParkingPattern: Int] = [:]
+            for clip in elementParkingClips {
+                guard let start = clip.timestamp,
+                      let saved = try? clip.sourceURL.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
+                      let playback = mediaHint(for: clip.sourceURL).durationSeconds,
+                      let pattern = Self.elementParkingPattern(
+                        filename: clip.filename, playback: playback, elapsed: saved.timeIntervalSince(start)
+                      ) else { continue }
+                inferredByRelativePath[clip.relativePath] = pattern
+                counts[pattern, default: 0] += 1
+            }
+            diagnostics.append(ScanDiagnosticEntry(
+                stage: "vantrue_e1_pro_s_parking_mode",
+                profileID: profileID,
+                profileName: nil,
+                outcome: counts.isEmpty ? "kept_ambiguous" : "classified_per_clip",
+                detail: "\(counts.map { "\($0.key.rawValue)=\($0.value)" }.sorted().joined(separator: ", ")), unresolved=\(elementParkingClips.count - counts.values.reduce(0, +)); recording time compared with playback time"
+            ))
+        }
+
         for clip in clips {
-            if inferredByRelativePath[clip.relativePath] != nil {
+            if inferredByRelativePath[clip.relativePath] != nil || elementParkingPaths.contains(clip.relativePath) {
                 continue
             }
             if blackVueParkingPaths.contains(clip.relativePath) {
@@ -60,6 +88,7 @@ extension CardScanner {
                 clip.timestamp != nil &&
                 !clip.hasSuspiciousTimestamp &&
                 inferredByRelativePath[clip.relativePath] == nil &&
+                !elementParkingPaths.contains(clip.relativePath) &&
                 !blackVueParkingPaths.contains(clip.relativePath)
         }
 
@@ -165,6 +194,24 @@ extension CardScanner {
         return nil
     }
 
+    /// `elapsed` is the filename start to the last write, in camera time.
+    /// Always On Video (AOV) at 1 or 2 seconds per frame plays 30–60 times faster
+    /// than it records, even when an impact adds a real-time ending. Motion and
+    /// collision clips begin a few seconds before the filename time, so they play
+    /// longer than `elapsed`. Anything else, such as a changed file date, stays unknown.
+    static func elementParkingPattern(filename: String, playback: Double, elapsed: Double) -> ParkingPattern? {
+        guard let match = filename.range(of: #"_[PET]_A\.MP4$"#, options: [.regularExpression, .caseInsensitive]),
+              playback.isFinite, playback > 0, elapsed.isFinite else { return nil }
+        let token = filename[filename.index(after: match.lowerBound)].uppercased()
+        if token != "P", elapsed >= playback + 30, elapsed <= playback * 60 + 10 { return .timelapse }
+        guard elapsed > 0, (-8 ... -2).contains(elapsed - playback) else { return nil }
+        switch token {
+        case "P": return .motionDetection
+        case "E": return .impactDetection
+        default: return nil
+        }
+    }
+
     func isBlackVueParkingFilename(_ filename: String, profileID: String?) -> Bool {
         guard profileID?.hasPrefix("blackvue-") == true else { return false }
         let stem = URL(fileURLWithPath: filename)
@@ -208,7 +255,7 @@ extension CardScanner {
             let preferredClip = momentClips.first(where: { $0.channel == "front" }) ?? momentClips.first
             guard let preferredClip else { return nil }
             let hint = mediaHintsByRelativePath[preferredClip.relativePath] ??
-                blackVueParkingMediaHint(for: preferredClip.sourceURL)
+                mediaHint(for: preferredClip.sourceURL)
             return BlackVueParkingMoment(timestamp: timestamp, clips: momentClips, mediaHint: hint)
         }
         .sorted { $0.timestamp < $1.timestamp }
@@ -327,7 +374,7 @@ extension CardScanner {
         return (inferredByRelativePath, outcome, detail)
     }
 
-    private func blackVueParkingMediaHint(for fileURL: URL) -> BlackVueParkingMediaHint {
+    private func mediaHint(for fileURL: URL) -> BlackVueParkingMediaHint {
         let asset = AVURLAsset(url: fileURL)
         let duration = asset.duration.seconds
         let validDuration = duration.isFinite && duration > 0 ? duration : nil

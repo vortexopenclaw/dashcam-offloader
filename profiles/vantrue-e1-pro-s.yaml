@@ -30,7 +30,7 @@ detection:
           - Parking
           - Photo
           - GPS
-        note: "Event also existed but was empty. Model-specific marker is required for automatic selection."
+        note: "Event was also present. Model-specific marker is required for automatic selection."
   medium_confidence:
     - filename_pattern:
         regex: '^\d{8}_\d{6}_\d{5}_[NPET]_A\.(MP4|JPG)$'
@@ -46,7 +46,8 @@ detection:
 folders:
   - path: Normal
     mode: normal
-    prefixes: [N]
+    prefixes: [N, B]
+    note: "B clips are TurboBoot startup recordings."
     validation: real_card_sampled
   - path: Parking
     mode: parking
@@ -55,8 +56,8 @@ folders:
     note: "Filename mode tokens describe labels, not proof of uniform capture behavior within a clip."
   - path: Event
     mode: event
-    prefixes: [E]
-    validation: real_card_sampled_empty
+    prefixes: [E, M]
+    validation: real_card_sampled
   - path: Photo
     mode: photo
     validation: real_card_sampled
@@ -82,6 +83,19 @@ filename_patterns:
       T: timelapse
     channels:
       A: front
+  - pattern: '^(\d{8})_(\d{6})_(\d{5})_([BM])_(A)\.MP4$'
+    timestamp:
+      date_group: 1
+      time_group: 2
+      format: YYYYMMDD_HHMMSS
+    seq_group: 3
+    mode_group: 4
+    channel_group: 5
+    modes:
+      B: normal
+      M: manual
+    channels:
+      A: front
 
 channels:
   A:
@@ -90,7 +104,9 @@ channels:
 
 evidence_limits:
   - "N/E/P/T front-channel tokens were observed in card or owner-attributed historical media; those media filenames are shared with other Vantrue models."
-  - "No B mode-token filename was reported in the inspected evidence. B/TurboBoot meaning and classification remain unverified, with no invented mode mapping."
+  - "B: 8 Normal-folder clips, 6.7-15 s at 17-24 Mbps, each the first clip after a startup. Classified as driving footage; the TurboBoot name is the owner's."
+  - "M: one Event-folder clip. Treated as a manual recording by analogy with other Vantrue models; the button press is not confirmed."
+  - "Parking modes come from recording time versus playback time, not the filename letter: AOV and collision clips both use E."
   - "Parking event and timelapse tokens are recording labels, not an assertion of uniform parking capture behavior."
 
 exclude:
