@@ -1,7 +1,9 @@
 name: Cross-platform desktop verification
 
 on:
+  # Branches are verified through their pull request; do not run the matrix twice.
   push:
+    branches: [main]
     paths:
       - "desktop/**"
       - ".github/workflows/desktop-verify.yml"
@@ -9,6 +11,9 @@ on:
     paths:
       - "desktop/**"
       - ".github/workflows/desktop-verify.yml"
+  schedule:
+    # Weekly, so newly published advisories surface before unrelated work hits them.
+    - cron: "17 13 * * 1"
   workflow_dispatch:
 
 permissions:
